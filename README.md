@@ -256,3 +256,22 @@ phone and sent with each clip, so RunPod needs no storage.
 |----------|---------|
 | `RUNPOD_API_KEY` | RunPod key that may run the endpoint |
 | `APP_PASSCODE` | At least 8 characters. Without it the app refuses to run, because every clip costs credit |
+
+## Live calls (`/calls` and `/call`)
+
+A browser call between a recruiter and a candidate. Built in stages: the call
+itself (done), live transcription, private reply suggestions, cloned-voice output.
+
+- `/calls` is the recruiter's page, behind the app passcode. `/call#<token>` is
+  the candidate's link. It says that AI is used, and needs their agreement before
+  the microphone or the connection opens.
+- Sound goes directly between the browsers. `call-server/` is a Cloudflare Worker
+  that only introduces them. It checks tokens signed by `/api/calls`.
+- The outgoing sound is a replaceable track (`Call.setOutgoing`), so the cloned
+  voice can take over from the microphone. It never touches the candidate's sound.
+
+| Variable | Where | Purpose |
+|----------|-------|---------|
+| `CALL_SECRET` | Vercel and Worker secret | Same random value, at least 32 characters |
+| `NEXT_PUBLIC_CALL_SERVER` | Vercel, before building | `wss://` address of the Worker |
+| `TURN_KEY_ID`, `TURN_KEY_TOKEN` | Worker secrets, optional | Cloudflare TURN relay for networks that block direct calls |
