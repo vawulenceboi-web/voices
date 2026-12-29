@@ -15,10 +15,27 @@ async function loadRuntime(gpu, threads) {
   ort.env.wasm.numThreads = threads
 }
 
-async function cached(url) {
-  const hit = await (await caches.open('voice-models-v1')).match(url)
-  if (!hit) throw new Error(`Model file missing from storage: ${url.split('/').pop()}`)
-  return hit
+const sessions = []
+
+// Reads one model part, stored by lib/phone-voice.ts as numbered chunks, into a
+// single buffer without ever holding a second full copy.
+async function readPart(name) {
+  const cache = await caches.open('voice-models-v2')
+  const blobs = []
+  for (let i = 0; ; i++) {
+    const hit = await cache.match(`/voice-model/${name}/${i}`)
+    if (!hit) break
+    blobs.push(await hit.blob())
+  }
+  if (!blobs.length) throw new Error(`Model part missing: ${name}. Tap Remove, then download again.`)
+  const data = new Uint8Array(blobs.reduce((n, blob) => n + blob.size, 0))
+  let at = 0
+  while (blobs.length) {
+    const chunk = new Uint8Array(await blobs.shift().arrayBuffer())
+    data.set(chunk, at)
+    at += chunk.length
+  }
+  return data
 }
 
 async function open(graph, weights, name, options = {}) {
@@ -27,21 +44,20 @@ async function open(graph, weights, name, options = {}) {
     ...options,
     externalData: [{ path: name, data: weights }],
   })
+  sessions.push(session)
   return session
 }
 
-async function openModel(base, name, options) {
-  const graph = new Uint8Array(await (await cached(`${base}/onnx/${name}.onnx`)).arrayBuffer())
-  const weights = new Uint8Array(await (await cached(`${base}/onnx/${name}.onnx_data`)).arrayBuffer())
-  return open(graph, weights, `${name}.onnx_data`, options)
+async function openModel(name, options) {
+  return open(await readPart(`${name}.onnx`), await readPart(`${name}.onnx_data`), `${name}.onnx_data`, options)
 }
 
 const pack = t => ({ type: t.type, data: t.data, dims: t.dims })
 const unpack = t => new ort.Tensor(t.type, t.data, t.dims)
 
-async function encode({ base, audio }) {
+async function encode({ audio }) {
   say('Loading the listener')
-  const session = await openModel(base, 'speech_encoder')
+  const session = await openModel('speech_encoder')
   say('Listening to the voice')
   const out = await session.run({ audio_values: new ort.Tensor('float32', audio, [1, audio.length]) })
   return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, pack(v)]))
@@ -69,12 +85,12 @@ function pick(logits, seen, { temperature, minP, penalty }) {
   return last
 }
 
-async function speak({ base, ids, voice, gpu, maxTokens, sampling }) {
+async function speak({ ids, voice, gpu, maxTokens, sampling }) {
   say('Loading the speaker')
-  const embed = await openModel(base, 'embed_tokens')
+  const embed = await openModel('embed_tokens')
   const present = {}
   for (let i = 0; i < LAYERS; i++) for (const kv of ['key', 'value']) present[`present.${i}.${kv}`] = 'gpu-buffer'
-  const lm = await openModel(base, 'language_model_q4', gpu
+  const lm = await openModel('language_model_q4', gpu
     ? { executionProviders: ['webgpu'], preferredOutputLocation: { ...present, logits: 'cpu' } }
     : {})
 
@@ -132,18 +148,10 @@ async function speak({ base, ids, voice, gpu, maxTokens, sampling }) {
 }
 
 let config
-async function openPiece(base, piece, options) {
-  const { ranges } = config
-  const blob = await (await cached(`${base}/onnx/conditional_decoder.onnx_data`)).blob()
-  const weights = new Uint8Array(ranges[piece].reduce((n, r) => n + r[1], 0))
-  let at = 0
-  for (const [start, size] of ranges[piece]) {
-    weights.set(new Uint8Array(await blob.slice(start, start + size).arrayBuffer()), at)
-    at += size
-  }
+async function openPiece(piece, options) {
   const graph = await fetch(`/voice-engine/decoder_${piece}.onnx`)
   if (!graph.ok) throw new Error(`Could not load decoder_${piece}.onnx`)
-  return open(new Uint8Array(await graph.arrayBuffer()), weights, `${piece}.data`, options)
+  return open(new Uint8Array(await graph.arrayBuffer()), await readPart(`decoder_${piece}.data`), `${piece}.data`, options)
 }
 
 const feed = (session, values) => Object.fromEntries(session.inputNames.map(n => {
@@ -151,13 +159,13 @@ const feed = (session, values) => Object.fromEntries(session.inputNames.map(n =>
   return [n, values[n]]
 }))
 
-async function decodeHead({ base, tokens, voice }) {
+async function decodeHead({ tokens, voice }) {
   say('Preparing the sound')
   const prompt = voice.audio_tokens.data
   const all = new BigInt64Array(prompt.length + tokens.length + 3).fill(BigInt(SILENCE))
   all.set(prompt)
   all.set(BigInt64Array.from(tokens, BigInt), prompt.length)
-  const session = await openPiece(base, 'head')
+  const session = await openPiece('head')
   const out = await session.run(feed(session, {
     speech_tokens: new ort.Tensor('int64', all, [1, all.length]),
     speaker_embeddings: unpack(voice.speaker_embeddings),
@@ -166,9 +174,9 @@ async function decodeHead({ base, tokens, voice }) {
   return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, pack(v)]))
 }
 
-async function decodeSteps({ base, head, gpu }) {
+async function decodeSteps({ head, gpu }) {
   say('Loading the voice painter')
-  const session = await openPiece(base, 'step', gpu ? { executionProviders: ['webgpu', 'wasm'] } : {})
+  const session = await openPiece('step', gpu ? { executionProviders: ['webgpu', 'wasm'] } : {})
   const values = Object.fromEntries(Object.entries(head).map(([k, v]) => [k, unpack(v)]))
   let x = values[config.initial]
   for (let k = 0; k < config.steps; k++) {
@@ -184,9 +192,9 @@ async function decodeSteps({ base, head, gpu }) {
   return pack(x)
 }
 
-async function decodeTail({ base, head, mel }) {
+async function decodeTail({ head, mel }) {
   say('Making the audio')
-  const session = await openPiece(base, 'tail')
+  const session = await openPiece('tail')
   const values = Object.fromEntries(Object.entries(head).map(([k, v]) => [k, unpack(v)]))
   const out = await session.run(feed(session, { ...values, [config.tailIn]: unpack(mel) }))
   return out[config.output].data
@@ -198,7 +206,9 @@ onmessage = async ({ data: { stage, threads, ...args } }) => {
   try {
     await loadRuntime(Boolean(args.gpu), threads)
     if (stage.startsWith('decode')) config = await (await fetch('/voice-engine/decoder.json')).json()
-    postMessage({ type: 'done', result: await stages[stage](args) })
+    const result = await stages[stage](args)
+    for (const session of sessions) await session.release().catch(() => {})
+    postMessage({ type: 'done', result })
   } catch (error) {
     postMessage({ type: 'error', message: String(error?.message || error).slice(0, 600) })
   }

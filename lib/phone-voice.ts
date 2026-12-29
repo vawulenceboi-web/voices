@@ -1,25 +1,47 @@
 // Runs Chatterbox entirely in the browser. The heavy work is in public/voice-engine/worker.js.
 import { Tokenizer } from '@huggingface/tokenizers'
+import decoder from '../public/voice-engine/decoder.json'
 
 // Pinned: decoder.json holds byte offsets into this exact revision's weights.
 const MODEL_BASE =
   process.env.NEXT_PUBLIC_MODEL_BASE ||
   'https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43'
 
-const CACHE = 'voice-models-v1'
+const CACHE = 'voice-models-v2'
+const CHUNK = 32 * 1024 * 1024
 export const SAMPLE_RATE = 24000
 const MAX_REFERENCE_SECONDS = 10
 
-const FILES: [path: string, bytes: number][] = [
-  ['onnx/speech_encoder.onnx', 1184608],
-  ['onnx/speech_encoder.onnx_data', 591274880],
-  ['onnx/embed_tokens.onnx', 13286],
-  ['onnx/embed_tokens.onnx_data', 61640704],
-  ['onnx/language_model_q4.onnx', 227911],
-  ['onnx/language_model_q4.onnx_data', 353621248],
-  ['onnx/conditional_decoder.onnx_data', 533970816],
+/** One model part: a byte range of a published file. Must match worker.js. */
+type Part = { name: string; file: string; start: number; size: number }
+const whole = (file: string, size: number): Part => ({ name: file, file: `onnx/${file}`, start: 0, size })
+const piece = (name: 'head' | 'step' | 'tail'): Part => {
+  // Each decoder part is one contiguous range, stored separately so that a
+  // stage never has to open the full 534 MB file.
+  const [[start, size]] = decoder.ranges[name]
+  return { name: `decoder_${name}.data`, file: 'onnx/conditional_decoder.onnx_data', start, size }
+}
+const PARTS: Part[] = [
+  whole('speech_encoder.onnx', 1184608),
+  whole('speech_encoder.onnx_data', 591274880),
+  whole('embed_tokens.onnx', 13286),
+  whole('embed_tokens.onnx_data', 61640704),
+  whole('language_model_q4.onnx', 227911),
+  whole('language_model_q4.onnx_data', 353621248),
+  piece('head'),
+  piece('step'),
+  piece('tail'),
 ]
-export const TOTAL_BYTES = FILES.reduce((sum, [, bytes]) => sum + bytes, 0)
+export const TOTAL_BYTES = PARTS.reduce((sum, part) => sum + part.size, 0)
+
+const DECODER_BYTES = 533970816
+/** The files worth keeping in the Files app; the rest are tiny. */
+export const BACKUP_FILES = [
+  { file: 'speech_encoder.onnx_data', size: 591274880 },
+  { file: 'conditional_decoder.onnx_data', size: DECODER_BYTES },
+  { file: 'language_model_q4.onnx_data', size: 353621248 },
+  { file: 'embed_tokens.onnx_data', size: 61640704 },
+].map(entry => ({ ...entry, link: `${MODEL_BASE}/onnx/${entry.file}?download=true` }))
 
 type PackedTensor = { type: string; data: Float32Array | BigInt64Array; dims: number[] }
 type Packed = Record<string, PackedTensor>
@@ -27,40 +49,78 @@ export type Voice = Packed
 export type Log = (text: string) => void
 
 const url = (path: string) => `${MODEL_BASE}/${path}`
+const chunkKey = (part: Part, index: number) => `/voice-model/${part.name}/${index}`
+const chunksOf = (part: Part) =>
+  Array.from({ length: Math.ceil(part.size / CHUNK) }, (_, index) => ({
+    index, start: index * CHUNK, size: Math.min(CHUNK, part.size - index * CHUNK),
+  }))
 
-export async function modelIsDownloaded() {
-  const cache = await caches.open(CACHE)
-  const hits = await Promise.all(FILES.map(([path]) => cache.match(url(path))))
-  return hits.every(Boolean)
+async function storedKeys(cache: Cache) {
+  return new Set((await cache.keys()).map(request => new URL(request.url).pathname))
 }
 
-export async function downloadModel(onProgress: (bytes: number) => void) {
-  // Ask the browser not to evict 1.5 GB of model files; it may decline.
+/** Bytes already on this device. Equal to TOTAL_BYTES once the model is ready. */
+export async function storedBytes() {
+  const stored = await storedKeys(await caches.open(CACHE))
+  return PARTS.flatMap(part => chunksOf(part).filter(chunk => stored.has(chunkKey(part, chunk.index))))
+    .reduce((sum, chunk) => sum + chunk.size, 0)
+}
+
+async function fetchChunk(part: Part, start: number, size: number, onBytes: (received: number) => void) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const from = part.start + start
+      const response = await fetch(url(part.file), { headers: { range: `bytes=${from}-${from + size - 1}` } })
+      // A plain 200 means the range was ignored and the whole file is coming.
+      if (response.status !== 206 && !(response.status === 200 && part.start === 0 && size === part.size)) {
+        await response.body?.cancel()
+        throw new Error(`Download failed (${response.status})`)
+      }
+      const data = new Uint8Array(size)
+      let received = 0
+      const reader = response.body!.getReader()
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (received + value.length > size) throw new Error('Download returned too much data')
+        data.set(value, received)
+        received += value.length
+        onBytes(received)
+      }
+      if (received !== size) throw new Error('Download was cut off')
+      return data
+    } catch (error) {
+      if (attempt >= 4) {
+        throw new Error(`${error instanceof Error ? error.message : error}. Your progress is saved; tap Continue download.`)
+      }
+      await new Promise(resolve => setTimeout(resolve, 2000 * 2 ** attempt))
+    }
+  }
+}
+
+/** Fetches only what is missing, preferring files the user picked from their phone. */
+export async function downloadModel(onProgress: (bytes: number) => void, files: File[] = []) {
+  // Ask the browser not to evict the model; it may decline.
   await navigator.storage?.persist?.().catch(() => false)
   const cache = await caches.open(CACHE)
-  let finished = 0
-  for (const [path, bytes] of FILES) {
-    if (!(await cache.match(url(path)))) {
-      const response = await fetch(url(path))
-      if (!response.ok || !response.body) throw new Error(`Download failed (${response.status}) for ${path}`)
-      let received = 0
-      const counted = response.body.pipeThrough(
-        new TransformStream<Uint8Array, Uint8Array>({
-          transform(chunk, controller) {
-            received += chunk.byteLength
-            onProgress(finished + received)
-            controller.enqueue(chunk)
-          },
-          flush() {
-            // Erroring here stops an incomplete file from being stored.
-            if (received !== bytes) throw new Error(`Incomplete download for ${path}. Please try again.`)
-          },
-        }),
-      )
-      await cache.put(url(path), new Response(counted, { headers: { 'content-type': 'application/octet-stream' } }))
+  const stored = await storedKeys(cache)
+  let finished = await storedBytes()
+  onProgress(finished)
+  for (const part of PARTS) {
+    const name = part.file.slice('onnx/'.length)
+    const expected = part.file.endsWith('conditional_decoder.onnx_data') ? DECODER_BYTES : part.size
+    // Size identifies a file even when the phone renamed it, e.g. "name 2".
+    const local = files.find(file => file.size === expected && file.name.startsWith(name.split('.')[0]))
+    for (const chunk of chunksOf(part)) {
+      if (stored.has(chunkKey(part, chunk.index))) continue
+      const from = part.start + chunk.start
+      const body = local
+        ? local.slice(from, from + chunk.size)
+        : await fetchChunk(part, chunk.start, chunk.size, received => onProgress(finished + received))
+      await cache.put(chunkKey(part, chunk.index), new Response(body, { headers: { 'content-type': 'application/octet-stream' } }))
+      finished += chunk.size
+      onProgress(finished)
     }
-    finished += bytes
-    onProgress(finished)
   }
 }
 
@@ -161,9 +221,14 @@ let tokenizer: Promise<Tokenizer> | undefined
 function getTokenizer() {
   tokenizer ??= Promise.all(
     ['tokenizer.json', 'tokenizer_config.json'].map(async path => {
+      const cache = await caches.open(CACHE)
+      const saved = await cache.match(`/voice-model/${path}`)
+      if (saved) return saved.json()
       const response = await fetch(url(path))
       if (!response.ok) throw new Error('Could not load the text reader. Check your connection.')
-      return response.json()
+      const json = await response.json()
+      await cache.put(`/voice-model/${path}`, new Response(JSON.stringify(json)))
+      return json
     }),
   ).then(([json, config]) => new Tokenizer(json, config))
   tokenizer.catch(() => { tokenizer = undefined })
@@ -177,7 +242,8 @@ export async function tokenize(text: string) {
 function runStage<T>(stage: string, args: Record<string, unknown>, log: Log) {
   return new Promise<T>((resolve, reject) => {
     const worker = new Worker('/voice-engine/worker.js', { type: 'module' })
-    const finish = (action: () => void) => { worker.terminate(); action() }
+    // Safari frees a stopped worker's memory a moment later, so wait before the next stage.
+    const finish = (action: () => void) => { worker.terminate(); setTimeout(action, 1000) }
     worker.onmessage = ({ data }) => {
       if (data.type === 'progress') log(data.text)
       else if (data.type === 'done') finish(() => resolve(data.result as T))
@@ -185,7 +251,7 @@ function runStage<T>(stage: string, args: Record<string, unknown>, log: Log) {
     }
     worker.onerror = event => finish(() => reject(new Error(event.message || `The ${stage} stage crashed.`)))
     const threads = globalThis.crossOriginIsolated ? Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1
-    worker.postMessage({ stage, threads, base: MODEL_BASE, ...args })
+    worker.postMessage({ stage, threads, ...args })
   })
 }
 
@@ -217,19 +283,38 @@ export function learnVoice(audio: Float32Array, hooks: StageHooks) {
   return timed<Voice>('Learn voice', 'encode', { audio }, false, hooks)
 }
 
-export async function speak(text: string, voice: Voice, gpu: boolean, hooks: StageHooks) {
-  const ids = await tokenize(text)
-  const { tokens, stopped } = await timed<{ tokens: number[]; stopped: boolean }>(
-    'Plan speech', 'speak',
-    // 25 tokens are one second of audio; 20 seconds is plenty for the text limit.
-    { ids, voice, maxTokens: 500, sampling: { temperature: 0.8, minP: 0.05, penalty: 1.2 } },
-    gpu, hooks,
-  )
-  if (!tokens.length) throw new Error('The model produced no speech. Try again.')
-  if (!stopped) hooks.log('Warning: speech hit the length limit, so the end may ramble.')
-  const head = await timed<Packed>('Prepare sound', 'decodeHead', { tokens, voice }, false, hooks)
-  const mel = await timed<PackedTensor>('Shape voice', 'decodeSteps', { head }, gpu, hooks)
-  return timed<Float32Array>('Make audio', 'decodeTail', { head, mel }, false, hooks)
+/** Work in progress. Saved after each stage so it can continue after a crash. */
+export type Job = {
+  text: string
+  gpu: boolean
+  tokens?: number[]
+  head?: Packed
+  mel?: PackedTensor
+}
+
+export async function speak(job: Job, voice: Voice, save: (job: Job) => Promise<unknown>, hooks: StageHooks) {
+  if (!job.tokens) {
+    const ids = await tokenize(job.text)
+    const { tokens, stopped } = await timed<{ tokens: number[]; stopped: boolean }>(
+      'Plan speech', 'speak',
+      // 25 tokens are one second of audio; 20 seconds is plenty for the text limit.
+      { ids, voice, maxTokens: 500, sampling: { temperature: 0.8, minP: 0.05, penalty: 1.2 } },
+      job.gpu, hooks,
+    )
+    if (!tokens.length) throw new Error('The model produced no speech. Try again.')
+    if (!stopped) hooks.log('Warning: speech hit the length limit, so the end may ramble.')
+    job = { ...job, tokens }
+    await save(job)
+  }
+  if (!job.head) {
+    job = { ...job, head: await timed<Packed>('Prepare sound', 'decodeHead', { tokens: job.tokens, voice }, false, hooks) }
+    await save(job)
+  }
+  if (!job.mel) {
+    job = { ...job, mel: await timed<PackedTensor>('Shape voice', 'decodeSteps', { head: job.head }, job.gpu, hooks) }
+    await save(job)
+  }
+  return timed<Float32Array>('Make audio', 'decodeTail', { head: job.head, mel: job.mel }, false, hooks)
 }
 
 export function toWav(samples: Float32Array) {

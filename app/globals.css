@@ -728,3 +728,20 @@ a[aria-disabled='true'] {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.phone-backup {
+  display: grid;
+  width: 100%;
+  gap: 10px;
+  font-size: 14px;
+}
+
+.phone-backup > * + * {
+  margin-top: 10px;
+}
+
+.phone-backup a {
+  display: block;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}

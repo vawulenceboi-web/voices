@@ -3,12 +3,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { Copy, Download, Loader2, Mic2, Trash2, Upload, Volume2 } from 'lucide-react'
 import {
-  deleteModel, downloadModel, extractReference, learnVoice, modelIsDownloaded, SAMPLE_RATE, speak, TOTAL_BYTES, toWav,
-  type StageHooks, type Voice,
+  BACKUP_FILES, deleteModel, downloadModel, extractReference, learnVoice, SAMPLE_RATE, speak, storedBytes, TOTAL_BYTES,
+  toWav, type Job, type StageHooks, type Voice,
 } from '@/lib/phone-voice'
+import { clearState, loadState, saveState } from '@/lib/phone-store'
+
+type Reference = { name: string; audio: Float32Array; voice?: Voice }
 
 const MAX_TEXT = 200
 const RUNNING_KEY = 'phone-test-running'
+const REPORT_KEY = 'phone-test-report'
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(2)} GB`
 
 export default function PhoneTest() {
@@ -20,22 +24,30 @@ export default function PhoneTest() {
   const [report, setReport] = useState<string[]>([])
   const [hasGpu, setHasGpu] = useState(false)
   const [useGpu, setUseGpu] = useState(false)
-  const [reference, setReference] = useState<{ name: string; audio: Float32Array; url: string } | null>(null)
+  const [reference, setReference] = useState<(Reference & { url: string }) | null>(null)
+  const [job, setJob] = useState<Job | null>(null)
   const [text, setText] = useState('I never said this. My phone copied my voice by itself.')
   const [result, setResult] = useState('')
   const [copied, setCopied] = useState(false)
-  const voice = useRef<Voice | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+  const backupInput = useRef<HTMLInputElement>(null)
+  const lines = useRef<string[]>([])
 
-  const note = (line: string) => setReport(lines => [...lines, line])
+  // The report is kept in storage so stage timings survive a crash.
+  const note = (line: string) => {
+    lines.current = [...lines.current, line].slice(-60)
+    setReport(lines.current)
+    localStorage.setItem(REPORT_KEY, JSON.stringify(lines.current))
+  }
 
   useEffect(() => {
     void (async () => {
+      lines.current = JSON.parse(localStorage.getItem(REPORT_KEY) || '[]')
       // If the browser killed the page mid-run, the marker is still there.
       const crashed = localStorage.getItem(RUNNING_KEY)
       if (crashed) {
         localStorage.removeItem(RUNNING_KEY)
-        setError(`Last time the page closed during: ${crashed}. The phone probably ran out of memory. Please send me the report below.`)
+        setError(`Last time the page closed during: ${crashed}. The phone probably ran out of memory. Your progress is saved, so tap Continue.`)
         note(`CLOSED DURING: ${crashed}`)
       }
       let gpu = false
@@ -47,7 +59,16 @@ export default function PhoneTest() {
       note(`GPU ${gpu ? 'yes' : 'no'}, multi-core ${crossOriginIsolated ? 'yes' : 'no'}, cores ${navigator.hardwareConcurrency}`)
       note(navigator.userAgent)
       try {
-        setReady(await modelIsDownloaded())
+        const stored = await storedBytes()
+        setBytes(stored)
+        setReady(stored === TOTAL_BYTES)
+        const saved = await loadState<Reference>('reference')
+        if (saved) setReference({ ...saved, url: URL.createObjectURL(toWav(saved.audio)) })
+        const unfinished = await loadState<Job>('job')
+        if (unfinished && saved?.voice) {
+          setJob(unfinished)
+          setText(unfinished.text)
+        }
       } catch {
         setReady(false)
         setError('This browser will not let the page store files. Turn off Private Browsing and reload.')
@@ -82,26 +103,42 @@ export default function PhoneTest() {
     }
   }
 
-  const download = () => run('download', async () => {
+  const download = (files: File[] = []) => run('download', async () => {
     const started = performance.now()
-    await downloadModel(setBytes)
-    note(`Download: ${((performance.now() - started) / 1000).toFixed(0)}s`)
+    await downloadModel(setBytes, files)
+    note(`Model ${files.length ? 'loaded from Files' : 'downloaded'}: ${((performance.now() - started) / 1000).toFixed(0)}s`)
     setReady(true)
   })
 
+  const loadBackup = (files: File[]) => {
+    if (!files.length) return
+    const missing = BACKUP_FILES.filter(({ size }) => !files.some(file => file.size === size))
+    if (missing.length === BACKUP_FILES.length) return setError('Those are not the model files. Pick the files saved with the links above.')
+    void download(files)
+  }
+
   const choose = (file?: File) => file && run('file', async () => {
-    voice.current = null
-    if (reference) URL.revokeObjectURL(reference.url)
-    setReference(null)
     const audio = await extractReference(file, hooks.log)
+    if (reference) URL.revokeObjectURL(reference.url)
+    setJob(null)
+    await clearState('job')
+    await saveState('reference', { name: file.name, audio })
     setReference({ name: file.name, audio, url: URL.createObjectURL(toWav(audio)) })
     note(`Voice clip: ${(audio.length / SAMPLE_RATE).toFixed(1)}s from .${file.name.split('.').pop()}`)
   })
 
-  const generate = () => reference && run('speak', async () => {
+  const generate = (unfinished?: Job) => reference && run('speak', async () => {
     const started = performance.now()
-    voice.current ??= await learnVoice(reference.audio, hooks)
-    const samples = await speak(text, voice.current, useGpu, hooks)
+    let voice = reference.voice
+    if (!voice) {
+      voice = await learnVoice(reference.audio, hooks)
+      await saveState('reference', { name: reference.name, audio: reference.audio, voice })
+      setReference({ ...reference, voice })
+    }
+    const save = async (next: Job) => { await saveState('job', next); setJob(next) }
+    const samples = await speak(unfinished ?? { text, gpu: useGpu }, voice, save, hooks)
+    await clearState('job')
+    setJob(null)
     if (result) URL.revokeObjectURL(result)
     setResult(URL.createObjectURL(toWav(samples)))
     note(`DONE: ${(samples.length / SAMPLE_RATE).toFixed(1)}s of audio in ${((performance.now() - started) / 1000).toFixed(0)}s`)
@@ -129,11 +166,18 @@ export default function PhoneTest() {
             </div>
           ) : (
             <>
-              <p className="phone-note">One download of {gb(TOTAL_BYTES)}. Use Wi-Fi and keep this page open.</p>
-              <button className="primary-button" type="button" disabled={ready === null || Boolean(busy)} onClick={download}>
+              <p className="phone-note">{gb(TOTAL_BYTES)}, saved on this phone. If it stops, it carries on from where it was.</p>
+              <button className="primary-button" type="button" disabled={ready === null || Boolean(busy)} onClick={() => download()}>
                 {busy === 'download' ? <Loader2 className="spin" size={16} /> : <Download size={16} />}
-                {busy === 'download' ? `${gb(bytes)} of ${gb(TOTAL_BYTES)}` : 'Download model'}
+                {busy === 'download' ? `${gb(bytes)} of ${gb(TOTAL_BYTES)}` : bytes ? `Continue download (${gb(bytes)} saved)` : 'Download model'}
               </button>
+              <details className="phone-backup">
+                <summary>Keep a copy in the Files app</summary>
+                <p className="phone-note">Save these {BACKUP_FILES.length} files once. If this page ever loses the model, load them back without downloading.</p>
+                {BACKUP_FILES.map(({ file, size, link }) => <a key={file} href={link} target="_blank" rel="noreferrer">{file} ({(size / 1e6).toFixed(0)} MB)</a>)}
+                <input ref={backupInput} className="sr-only" type="file" multiple aria-label="Model files" onChange={event => { loadBackup([...(event.target.files || [])]); event.target.value = '' }} />
+                <button className="secondary-button" type="button" disabled={ready === null || Boolean(busy)} onClick={() => backupInput.current?.click()}><Upload size={16} />Load from Files</button>
+              </details>
               {busy === 'download' && <div className="progress-track" aria-label="Download progress"><span style={{ width: `${(bytes / TOTAL_BYTES) * 100}%` }} /></div>}
             </>
           )}
@@ -146,7 +190,7 @@ export default function PhoneTest() {
           <button className="secondary-button" type="button" disabled={Boolean(busy)} onClick={() => fileInput.current?.click()}>
             {busy === 'file' ? <Loader2 className="spin" size={16} /> : <Upload size={16} />}Choose file
           </button>
-          {reference && <><p className="phone-note">{reference.name}: this is the voice I will copy</p><audio controls src={reference.url} /></>}
+          {reference && <><p className="phone-note">{reference.name}: {reference.voice ? 'voice learned and saved' : 'this is the voice I will copy'}</p><audio controls src={reference.url} /></>}
         </section>
 
         <section className="studio-section">
@@ -157,9 +201,14 @@ export default function PhoneTest() {
             <input type="checkbox" checked={useGpu} disabled={!hasGpu || Boolean(busy)} onChange={event => setUseGpu(event.target.checked)} />
             Use the phone&apos;s graphics chip{hasGpu ? '' : ' (not available here)'}
           </label>
-          <button className="primary-button" type="button" disabled={!ready || !reference || !text.trim() || Boolean(busy)} onClick={generate}>
+          {job && busy !== 'speak' && (
+            <button className="primary-button" type="button" disabled={!ready || !reference || Boolean(busy)} onClick={() => generate(job)}>
+              <Volume2 size={16} />Continue where it stopped
+            </button>
+          )}
+          <button className={job && busy !== 'speak' ? 'secondary-button' : 'primary-button'} type="button" disabled={!ready || !reference || !text.trim() || Boolean(busy)} onClick={() => generate()}>
             {busy === 'speak' ? <Loader2 className="spin" size={16} /> : <Volume2 size={16} />}
-            {busy === 'speak' ? 'Working…' : 'Speak in this voice'}
+            {busy === 'speak' ? 'Working…' : job ? 'Start over' : 'Speak in this voice'}
           </button>
           {status && <p className="phone-note" role="status">{status}</p>}
           {result && <><audio controls src={result} /><a className="secondary-button" href={result} download="my-voice.wav"><Download size={15} />Save</a></>}
