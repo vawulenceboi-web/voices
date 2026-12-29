@@ -745,3 +745,30 @@ a[aria-disabled='true'] {
   text-decoration: underline;
   overflow-wrap: anywhere;
 }
+
+.clip-input {
+  min-height: 0;
+  height: 44px;
+  width: 100%;
+}
+
+.clip-voice {
+  justify-content: flex-start;
+}
+
+.clip-voice input[type="radio"],
+.clip-voice button {
+  flex: none;
+  width: auto;
+}
+
+.clip-name {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  height: 44px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+}

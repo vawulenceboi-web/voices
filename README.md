@@ -239,3 +239,20 @@ per-deployment preview URL, or the model has to be fetched again.
   `lib/phone-voice.ts`, so regenerate them if that revision changes.
 
 The page needs HTTPS (or localhost) and does not work in Private Browsing.
+
+## Home Screen app on RunPod Serverless (`/clips`)
+
+Makes clips on a GPU that is only billed while it works. Voices are stored on the
+phone and sent with each clip, so RunPod needs no storage.
+
+- `serverless/` is the worker. Pushing a change there makes GitHub build the
+  image with the model inside, make it speak on a CPU, and publish it to
+  `ghcr.io/<owner>/voices-serverless:<commit>`. Point the RunPod template at the
+  new tag to use it.
+- `app/api/clips` starts and checks jobs. The RunPod key stays on the server.
+
+| Variable | Purpose |
+|----------|---------|
+| `RUNPOD_API_KEY` | RunPod key that may run the endpoint |
+| `RUNPOD_ENDPOINT_ID` | Serverless endpoint ID |
+| `APP_PASSCODE` | At least 8 characters. Without it the app refuses to run, because every clip costs credit |
