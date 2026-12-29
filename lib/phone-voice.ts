@@ -7,7 +7,9 @@ const MODEL_BASE =
   process.env.NEXT_PUBLIC_MODEL_BASE ||
   'https://huggingface.co/onnx-community/chatterbox-ONNX/resolve/3cab09af388d3f02bba43443fce88c1f4525ac43'
 
+// Earlier versions kept chunks here; they are moved to OPFS, not downloaded again.
 const CACHE = 'voice-models-v2'
+const DIRECTORY = 'voice-model-v1'
 const CHUNK = 32 * 1024 * 1024
 export const SAMPLE_RATE = 24000
 const MAX_REFERENCE_SECONDS = 10
@@ -59,11 +61,48 @@ async function storedKeys(cache: Cache) {
   return new Set((await cache.keys()).map(request => new URL(request.url).pathname))
 }
 
-/** Bytes already on this device. Equal to TOTAL_BYTES once the model is ready. */
+const directory = async () => (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY, { create: true })
+
+/** Usable bytes of a part on disk. A half-written last chunk does not count. */
+async function savedSize(dir: FileSystemDirectoryHandle, part: Part) {
+  try {
+    const { size } = await (await dir.getFileHandle(part.name)).getFile()
+    return size === part.size ? size : Math.floor(size / CHUNK) * CHUNK
+  } catch {
+    return 0
+  }
+}
+
+/** ready: usable now. onDevice: includes chunks from an older version still to be moved. */
 export async function storedBytes() {
-  const stored = await storedKeys(await caches.open(CACHE))
-  return PARTS.flatMap(part => chunksOf(part).filter(chunk => stored.has(chunkKey(part, chunk.index))))
-    .reduce((sum, chunk) => sum + chunk.size, 0)
+  const dir = await directory()
+  const old = await storedKeys(await caches.open(CACHE))
+  let ready = 0
+  let onDevice = 0
+  for (const part of PARTS) {
+    const saved = await savedSize(dir, part)
+    ready += saved
+    onDevice += saved + chunksOf(part)
+      .filter(chunk => chunk.start >= saved && old.has(chunkKey(part, chunk.index)))
+      .reduce((sum, chunk) => sum + chunk.size, 0)
+  }
+  return { ready, onDevice }
+}
+
+function openStore() {
+  const worker = new Worker('/voice-engine/store.js')
+  let id = 0
+  return {
+    write: (part: Part, offset: number, chunk: ArrayBuffer) => new Promise<void>((resolve, reject) => {
+      const current = ++id
+      worker.onmessage = ({ data }) => {
+        if (data.id === current) data.error ? reject(new Error(data.error)) : resolve()
+      }
+      worker.onerror = event => reject(new Error(event.message || 'Could not save the model'))
+      worker.postMessage({ id: current, name: part.name, size: part.size, offset, chunk }, [chunk])
+    }),
+    close: () => worker.terminate(),
+  }
 }
 
 async function fetchChunk(part: Part, start: number, size: number, onBytes: (received: number) => void) {
@@ -103,29 +142,42 @@ export async function downloadModel(onProgress: (bytes: number) => void, files: 
   // Ask the browser not to evict the model; it may decline.
   await navigator.storage?.persist?.().catch(() => false)
   const cache = await caches.open(CACHE)
-  const stored = await storedKeys(cache)
-  let finished = await storedBytes()
+  const old = await storedKeys(cache)
+  const dir = await directory()
+  let { ready: finished } = await storedBytes()
   onProgress(finished)
-  for (const part of PARTS) {
-    const name = part.file.slice('onnx/'.length)
-    const expected = part.file.endsWith('conditional_decoder.onnx_data') ? DECODER_BYTES : part.size
-    // Size identifies a file even when the phone renamed it, e.g. "name 2".
-    const local = files.find(file => file.size === expected && file.name.startsWith(name.split('.')[0]))
-    for (const chunk of chunksOf(part)) {
-      if (stored.has(chunkKey(part, chunk.index))) continue
-      const from = part.start + chunk.start
-      const body = local
-        ? local.slice(from, from + chunk.size)
-        : await fetchChunk(part, chunk.start, chunk.size, received => onProgress(finished + received))
-      await cache.put(chunkKey(part, chunk.index), new Response(body, { headers: { 'content-type': 'application/octet-stream' } }))
-      finished += chunk.size
-      onProgress(finished)
+  const store = openStore()
+  try {
+    for (const part of PARTS) {
+      const saved = await savedSize(dir, part)
+      const name = part.file.slice('onnx/'.length)
+      const expected = part.file.endsWith('conditional_decoder.onnx_data') ? DECODER_BYTES : part.size
+      // Size identifies a file even when the phone renamed it, e.g. "name 2".
+      const local = files.find(file => file.size === expected && file.name.startsWith(name.split('.')[0]))
+      for (const chunk of chunksOf(part)) {
+        if (chunk.start < saved) continue
+        const key = chunkKey(part, chunk.index)
+        const from = part.start + chunk.start
+        const older = old.has(key) ? await (await cache.match(key))?.arrayBuffer() : undefined
+        const data = older?.byteLength === chunk.size
+          ? older
+          : local
+            ? await local.slice(from, from + chunk.size).arrayBuffer()
+            : (await fetchChunk(part, chunk.start, chunk.size, received => onProgress(finished + received))).buffer as ArrayBuffer
+        await store.write(part, chunk.start, data)
+        if (older) await cache.delete(key)
+        finished += chunk.size
+        onProgress(finished)
+      }
     }
+  } finally {
+    store.close()
   }
 }
 
 export async function deleteModel() {
   await caches.delete(CACHE)
+  await (await navigator.storage.getDirectory()).removeEntry(DIRECTORY, { recursive: true })
 }
 
 function toMono(buffer: AudioBuffer) {

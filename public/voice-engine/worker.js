@@ -16,40 +16,53 @@ async function loadRuntime(gpu, threads) {
 }
 
 const sessions = []
+const files = []
 
-// Reads one model part, stored by lib/phone-voice.ts as numbered chunks, into a
-// single buffer without ever holding a second full copy.
-async function readPart(name) {
-  const cache = await caches.open('voice-models-v2')
-  const blobs = []
-  for (let i = 0; ; i++) {
-    const hit = await cache.match(`/voice-model/${name}/${i}`)
-    if (!hit) break
-    blobs.push(await hit.blob())
+// ONNX Runtime copies weights out one tensor at a time by calling subarray() on
+// the buffer it is given. This stand-in reads each slice from disk on demand, so
+// the weights are never held in memory a second time.
+class DiskBytes extends Uint8Array {
+  constructor(file) {
+    super(0)
+    this.file = file
+    this.size = file.getSize()
   }
-  if (!blobs.length) throw new Error(`Model part missing: ${name}. Tap Remove, then download again.`)
-  const data = new Uint8Array(blobs.reduce((n, blob) => n + blob.size, 0))
-  let at = 0
-  while (blobs.length) {
-    const chunk = new Uint8Array(await blobs.shift().arrayBuffer())
-    data.set(chunk, at)
-    at += chunk.length
+  get byteLength() { return this.size }
+  get length() { return this.size }
+  subarray(start, end) {
+    // The caller copies each slice before asking for the next, so reuse one buffer;
+    // fresh ones pile up faster than the browser collects them.
+    const size = end - start
+    if (!this.scratch || this.scratch.length < size) this.scratch = new Uint8Array(size)
+    const out = new Uint8Array(this.scratch.buffer, 0, size)
+    if (this.file.read(out, { at: start }) !== out.length) throw new Error('Model file is incomplete')
+    return out
   }
-  return data
+}
+
+async function openFile(name) {
+  const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('voice-model-v1')
+  const file = await (await dir.getFileHandle(name)).createSyncAccessHandle()
+  files.push(file)
+  return new DiskBytes(file)
 }
 
 async function open(graph, weights, name, options = {}) {
   const session = await ort.InferenceSession.create(graph, {
     executionProviders: ['wasm'],
     ...options,
+    // Repacking weights for speed would keep a second copy of many of them.
+    extra: { session: { disable_prepacking: '1' } },
     externalData: [{ path: name, data: weights }],
   })
   sessions.push(session)
+  while (files.length) files.pop().close()
   return session
 }
 
 async function openModel(name, options) {
-  return open(await readPart(`${name}.onnx`), await readPart(`${name}.onnx_data`), `${name}.onnx_data`, options)
+  const graph = await openFile(`${name}.onnx`)
+  return open(graph.subarray(0, graph.size).slice(), await openFile(`${name}.onnx_data`), `${name}.onnx_data`, options)
 }
 
 const pack = t => ({ type: t.type, data: t.data, dims: t.dims })
@@ -91,7 +104,8 @@ async function speak({ ids, voice, gpu, maxTokens, sampling }) {
   const present = {}
   for (let i = 0; i < LAYERS; i++) for (const kv of ['key', 'value']) present[`present.${i}.${kv}`] = 'gpu-buffer'
   const lm = await openModel('language_model_q4', gpu
-    ? { executionProviders: ['webgpu'], preferredOutputLocation: { ...present, logits: 'cpu' } }
+    // Speech memory grows every step, so pooled buffers would never be reused.
+    ? { executionProviders: [{ name: 'webgpu', storageBufferCacheMode: 'lazyRelease' }], preferredOutputLocation: { ...present, logits: 'cpu' } }
     : {})
 
   const cond = voice.audio_features
@@ -151,7 +165,7 @@ let config
 async function openPiece(piece, options) {
   const graph = await fetch(`/voice-engine/decoder_${piece}.onnx`)
   if (!graph.ok) throw new Error(`Could not load decoder_${piece}.onnx`)
-  return open(new Uint8Array(await graph.arrayBuffer()), await readPart(`decoder_${piece}.data`), `${piece}.data`, options)
+  return open(new Uint8Array(await graph.arrayBuffer()), await openFile(`decoder_${piece}.data`), `${piece}.data`, options)
 }
 
 const feed = (session, values) => Object.fromEntries(session.inputNames.map(n => {
@@ -176,7 +190,7 @@ async function decodeHead({ tokens, voice }) {
 
 async function decodeSteps({ head, gpu }) {
   say('Loading the voice painter')
-  const session = await openPiece('step', gpu ? { executionProviders: ['webgpu', 'wasm'] } : {})
+  const session = await openPiece('step', gpu ? { executionProviders: [{ name: 'webgpu', storageBufferCacheMode: 'simple' }, 'wasm'] } : {})
   const values = Object.fromEntries(Object.entries(head).map(([k, v]) => [k, unpack(v)]))
   let x = values[config.initial]
   for (let k = 0; k < config.steps; k++) {

@@ -13,6 +13,8 @@ type Reference = { name: string; audio: Float32Array; voice?: Voice }
 const MAX_TEXT = 200
 const RUNNING_KEY = 'phone-test-running'
 const REPORT_KEY = 'phone-test-report'
+const CONTINUE_KEY = 'phone-test-continue'
+const CRASHES_KEY = 'phone-test-crashes'
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(2)} GB`
 
 export default function PhoneTest() {
@@ -40,16 +42,25 @@ export default function PhoneTest() {
     localStorage.setItem(REPORT_KEY, JSON.stringify(lines.current))
   }
 
+  const booted = useRef(false)
   useEffect(() => {
+    if (booted.current) return
+    booted.current = true
     void (async () => {
       lines.current = JSON.parse(localStorage.getItem(REPORT_KEY) || '[]')
       // If the browser killed the page mid-run, the marker is still there.
       const crashed = localStorage.getItem(RUNNING_KEY)
       if (crashed) {
         localStorage.removeItem(RUNNING_KEY)
-        setError(`Last time the page closed during: ${crashed}. The phone probably ran out of memory. Your progress is saved, so tap Continue.`)
         note(`CLOSED DURING: ${crashed}`)
+        // Try again by itself, but not forever if the same work keeps failing.
+        const crashes = Number(localStorage.getItem(CRASHES_KEY) || 0) + 1
+        localStorage.setItem(CRASHES_KEY, String(crashes))
+        if (crashes <= 2) localStorage.setItem(CONTINUE_KEY, '1')
+        else setError(`The page keeps closing during: ${crashed}. Please send me the report below.`)
       }
+      const resume = localStorage.getItem(CONTINUE_KEY)
+      localStorage.removeItem(CONTINUE_KEY)
       let gpu = false
       try {
         gpu = Boolean(await (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu?.requestAdapter())
@@ -60,15 +71,18 @@ export default function PhoneTest() {
       note(navigator.userAgent)
       try {
         const stored = await storedBytes()
-        setBytes(stored)
-        setReady(stored === TOTAL_BYTES)
+        setBytes(stored.onDevice)
+        setReady(stored.ready === TOTAL_BYTES)
         const saved = await loadState<Reference>('reference')
         if (saved) setReference({ ...saved, url: URL.createObjectURL(toWav(saved.audio)) })
         const unfinished = await loadState<Job>('job')
-        if (unfinished && saved?.voice) {
+        if (unfinished && saved) {
           setJob(unfinished)
           setText(unfinished.text)
         }
+        // Once started, setup and speech carry on without another tap.
+        if (stored.onDevice > 0 && stored.ready < TOTAL_BYTES) await download()
+        else if (resume && unfinished && saved && stored.ready === TOTAL_BYTES) await generate(unfinished, saved)
       } catch {
         setReady(false)
         setError('This browser will not let the page store files. Turn off Private Browsing and reload.')
@@ -77,7 +91,12 @@ export default function PhoneTest() {
   }, [])
 
   const hooks: StageHooks = {
-    log: line => { setStatus(line); if (/fail|warning|reader/i.test(line)) note(line) },
+    log: line => {
+      setStatus(line)
+      const stage = localStorage.getItem(RUNNING_KEY)
+      if (stage) localStorage.setItem(RUNNING_KEY, `${stage.split(' - ')[0]} - ${line}`)
+      if (/fail|warning|reader/i.test(line)) note(line)
+    },
     onStage: name => localStorage.setItem(RUNNING_KEY, name),
     onStageDone: (name, seconds, device) => note(`${name}: ${seconds.toFixed(1)}s on ${device}`),
   }
@@ -127,17 +146,25 @@ export default function PhoneTest() {
     note(`Voice clip: ${(audio.length / SAMPLE_RATE).toFixed(1)}s from .${file.name.split('.').pop()}`)
   })
 
-  const generate = (unfinished?: Job) => reference && run('speak', async () => {
+  const generate = (unfinished?: Job, from: Reference | null = reference) => from && run('speak', async () => {
     const started = performance.now()
-    let voice = reference.voice
-    if (!voice) {
-      voice = await learnVoice(reference.audio, hooks)
-      await saveState('reference', { name: reference.name, audio: reference.audio, voice })
-      setReference({ ...reference, voice })
-    }
     const save = async (next: Job) => { await saveState('job', next); setJob(next) }
-    const samples = await speak(unfinished ?? { text, gpu: useGpu }, voice, save, hooks)
+    const current = unfinished ?? { text, gpu: useGpu }
+    if (!unfinished) localStorage.removeItem(CRASHES_KEY)
+    await save(current)
+    if (!from.voice) {
+      const voice = await learnVoice(from.audio, hooks)
+      await saveState('reference', { name: from.name, audio: from.audio, voice })
+      // Reloading hands this stage's memory back to the phone before the next one.
+      localStorage.removeItem(RUNNING_KEY)
+      localStorage.setItem(CONTINUE_KEY, '1')
+      location.reload()
+      await new Promise(() => {})
+      return
+    }
+    const samples = await speak(current, from.voice, save, hooks)
     await clearState('job')
+    localStorage.removeItem(CRASHES_KEY)
     setJob(null)
     if (result) URL.revokeObjectURL(result)
     setResult(URL.createObjectURL(toWav(samples)))
