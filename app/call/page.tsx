@@ -13,7 +13,7 @@ export default function JoinCall() {
   const active = state !== 'idle' && state !== 'ended'
 
   return (
-    <main className="studio-shell">
+    <main className="studio-shell glass">
       <div className="studio-frame phone-test">
         <header className="studio-header"><div className="brand-lockup"><span className="brand-mark"><Phone size={20} /></span><h1>Your call</h1></div></header>
         {token === '' && <p className="phone-error" role="alert">This link is incomplete. Ask for a new one.</p>}

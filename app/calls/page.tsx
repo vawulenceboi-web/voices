@@ -1,68 +1,208 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { Copy, Lock, Mic, MicOff, Phone, PhoneOff } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Copy, Lock, Mic, MicOff, Phone, PhoneOff, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react'
+import { toWav } from '@/lib/phone-voice'
+import { loadState } from '@/lib/phone-store'
+import type { Brief } from '@/lib/call/service'
+import { useAssistant } from '@/lib/call/use-assistant'
 import { STATE_TEXT, useCall } from '@/lib/call/use-call'
+
+type SavedVoice = { id: string; name: string; audio: Float32Array }
 
 // Shared with the clips app, so one passcode opens both.
 const PASSCODE_KEY = 'clips-passcode'
+const BRIEF_KEY = 'call-brief'
+const EMPTY: Brief = { job: '', policies: '', pay: '', resume: '' }
+const FIELDS: { key: keyof Brief; label: string; hint: string }[] = [
+  { key: 'job', label: 'Job description', hint: 'Role, skills, location, team' },
+  { key: 'pay', label: 'Pay', hint: 'Salary range, bonus, benefits' },
+  { key: 'policies', label: 'Recruitment policies', hint: 'Visas, notice periods, next steps' },
+  { key: 'resume', label: 'Candidate résumé', hint: 'Paste it here. It is not saved on this device.' },
+]
+const CLONE_TEXT = { off: '', warming: 'Cloned voice: getting ready…', ready: 'Cloned voice: ready', failed: 'Cloned voice: not available, use your microphone' }
 
-/** The recruiter's side. Transcript and suggestions will join this page. */
+const toBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader()
+  reader.onload = () => resolve(String(reader.result).split(',')[1])
+  reader.onerror = () => reject(reader.error)
+  reader.readAsDataURL(blob)
+})
+
+/** The recruiter's private dashboard. Nothing here is spoken unless they choose it. */
 export default function HostCall() {
   const [passcode, setPasscode] = useState<string | null>(null)
   const [entry, setEntry] = useState('')
+  const [brief, setBrief] = useState(EMPTY)
+  const [voices, setVoices] = useState<SavedVoice[]>([])
+  const [voiceId, setVoiceId] = useState('')
+  const [allowed, setAllowed] = useState(false)
   const [invite, setInvite] = useState('')
-  const [problem, setProblem] = useState('')
-  const [copied, setCopied] = useState(false)
-  const { state, muted, error, start, end, toggleMute, speaker } = useCall('host')
-  useEffect(() => setPasscode(localStorage.getItem(PASSCODE_KEY) || ''), [])
-  const active = state !== 'idle' && state !== 'ended'
+  const [reply, setReply] = useState('')
+  const [notice, setNotice] = useState('')
+  const [copied, setCopied] = useState('')
+  const assistant = useAssistant()
+  const begun = useRef({ token: '', voice: undefined as string | undefined })
+  const call = useCall('host', {
+    outgoing: microphone => assistant.open(microphone, begun.current.token, brief, passcode || '', begun.current.voice),
+    onRemote: assistant.hear,
+    onEnd: assistant.close,
+  })
+  const active = call.state !== 'idle' && call.state !== 'ended'
+  const speaking = assistant.voiceState !== 'idle'
+  const canSpeak = call.state === 'live' && assistant.clone === 'ready'
+  const bottom = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setPasscode(localStorage.getItem(PASSCODE_KEY) || '')
+    try { setBrief({ ...EMPTY, ...JSON.parse(localStorage.getItem(BRIEF_KEY) || '{}') }) } catch { /* start empty */ }
+    void loadState<SavedVoice[]>('clip-voices').then(saved => setVoices(saved || [])).catch(() => undefined)
+  }, [])
+  useEffect(() => { bottom.current?.scrollIntoView({ block: 'nearest' }) }, [assistant.lines])
+
+  const edit = (key: keyof Brief, value: string) => {
+    const next = { ...brief, [key]: value }
+    setBrief(next)
+    // The résumé belongs to someone else, so it is never kept.
+    localStorage.setItem(BRIEF_KEY, JSON.stringify({ ...next, resume: '' }))
+  }
 
   const begin = async () => {
-    setProblem('')
+    setNotice('')
+    const voice = voices.find(item => item.id === voiceId)
     const response = await fetch('/api/calls', { method: 'POST', headers: { 'x-passcode': passcode || '' } }).catch(() => undefined)
     const data = await response?.json().catch(() => undefined)
     if (response?.status === 401) {
       localStorage.removeItem(PASSCODE_KEY)
       setPasscode('')
     }
-    if (!response?.ok) return setProblem(data?.detail || 'Could not start a call. Try again.')
+    if (!response?.ok) return setNotice(data?.detail || 'Could not start a call. Try again.')
+    begun.current = { token: data.host, voice: voice && await toBase64(toWav(voice.audio)) }
     setInvite(`${location.origin}/call#${data.guest}`)
-    await start(data.host)
+    await call.start(data.host)
   }
 
-  const copy = async () => {
-    await navigator.clipboard.writeText(invite)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+  const copy = async (what: string, text: string) => {
+    await navigator.clipboard.writeText(text)
+    setCopied(what)
+    setTimeout(() => setCopied(''), 1500)
   }
+
+  const say = (text: string) => {
+    setReply('')
+    void assistant.say(text)
+  }
+
+  const transcript = () => assistant.lines.filter(line => line.text).map(line => `${line.who === 'candidate' ? 'Candidate' : 'Recruiter'}: ${line.text}`).join('\n')
 
   return (
-    <main className="studio-shell">
-      <div className="studio-frame phone-test">
-        <header className="studio-header"><div className="brand-lockup"><span className="brand-mark"><Phone size={20} /></span><h1>Calls</h1></div></header>
+    <main className="studio-shell glass">
+      <div className={`studio-frame ${active ? 'call-live' : 'phone-test'}`}>
+        <header className="studio-header">
+          <div className="brand-lockup"><span className="brand-mark"><Phone size={20} /></span><h1>Calls</h1></div>
+          {active && (
+            <div className="call-bar">
+              <span className={`call-status ${call.state}`} aria-live="polite">{STATE_TEXT[call.state]}</span>
+              <button className="secondary-button" type="button" onClick={call.toggleMute}>{call.muted ? <MicOff size={16} /> : <Mic size={16} />}{call.muted ? 'Unmute' : 'Mute'}</button>
+              <button className="danger-button" type="button" onClick={call.end}><PhoneOff size={16} />End call</button>
+            </div>
+          )}
+        </header>
+
         {passcode === '' && (
-          <form className="studio-section" onSubmit={event => { event.preventDefault(); localStorage.setItem(PASSCODE_KEY, entry.trim()); setPasscode(entry.trim()); setProblem('') }}>
+          <form className="studio-section" onSubmit={event => { event.preventDefault(); localStorage.setItem(PASSCODE_KEY, entry.trim()); setPasscode(entry.trim()); setNotice('') }}>
             <h2>Enter your passcode</h2>
             <input className="text-editor clip-input" type="password" aria-label="Passcode" autoComplete="current-password" value={entry} onChange={event => setEntry(event.target.value)} />
             <button className="primary-button" type="submit" disabled={!entry.trim()}><Lock size={16} />Unlock</button>
           </form>
         )}
-        {passcode && (
-          <section className="studio-section">
-            <h2 aria-live="polite">{STATE_TEXT[state] || 'Start a call'}</h2>
-            {!active && <button className="primary-button" type="button" onClick={() => void begin()}><Phone size={16} />New call</button>}
-            {active && (
-              <>
-                {state !== 'live' && <><p className="phone-note">Send this link to the candidate. It works for 24 hours, while this page is open.</p><button className="secondary-button" type="button" onClick={() => void copy()}><Copy size={16} />{copied ? 'Copied' : 'Copy invite link'}</button></>}
-                <button className="secondary-button" type="button" onClick={toggleMute}>{muted ? <MicOff size={16} /> : <Mic size={16} />}{muted ? 'Unmute' : 'Mute'}</button>
-                <button className="danger-button" type="button" onClick={end}><PhoneOff size={16} />End call</button>
-              </>
+
+        {passcode && !active && (
+          <>
+            {call.state === 'ended' && (
+              <section className="studio-section">
+                <h2>Call ended</h2>
+                {assistant.lines.some(line => line.text) && <><p className="phone-note">The transcript disappears when you leave this page.</p><button className="secondary-button" type="button" onClick={() => void copy('transcript', transcript())}><Copy size={16} />{copied === 'transcript' ? 'Copied' : 'Copy transcript'}</button></>}
+              </section>
             )}
-          </section>
+            <section className="studio-section">
+              <h2>About the job</h2>
+              <p className="phone-note">Suggestions only use what you put here.</p>
+              {FIELDS.map(({ key, label, hint }) => (
+                <label key={key} className="call-field">{label}
+                  <textarea className="text-editor" rows={3} maxLength={15000} placeholder={hint} value={brief[key]} onChange={event => edit(key, event.target.value)} />
+                </label>
+              ))}
+            </section>
+            <section className="studio-section">
+              <h2>Your voice</h2>
+              <label className="call-field">Cloned voice
+                <select value={voiceId} onChange={event => { setVoiceId(event.target.value); setAllowed(false) }}>
+                  <option value="">Microphone only</option>
+                  {voices.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)}
+                </select>
+              </label>
+              {!voices.length && <p className="phone-note">Add a voice in My Voice to use it here.</p>}
+              {voiceId && (
+                <>
+                  <p className="phone-note">You talk with your microphone as usual, and can have typed replies spoken in this voice. The GPU is billed for the whole call.</p>
+                  <label className="phone-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />This is my voice, or I have permission to use it on calls</label>
+                </>
+              )}
+              <button className="primary-button" type="button" disabled={Boolean(voiceId) && !allowed} onClick={() => void begin()}><Phone size={16} />New call</button>
+            </section>
+          </>
         )}
-        <audio ref={speaker} autoPlay playsInline />
-        {(problem || error) && <p className="phone-error" role="alert">{problem || error}</p>}
+
+        {active && (
+          <>
+            {call.state !== 'live' && (
+              <section className="studio-section call-invite">
+                <p className="phone-note">Send this link to the candidate and keep this page open. It works for 24 hours. They will be told that AI is used before they join.</p>
+                <button className="secondary-button" type="button" onClick={() => void copy('invite', invite)}><Copy size={16} />{copied === 'invite' ? 'Copied' : 'Copy invite link'}</button>
+              </section>
+            )}
+            <div className="call-grid">
+              <section className="studio-section call-transcript" aria-label="Transcript">
+                <h2>Transcript</h2>
+                <div className="call-lines">
+                  {!assistant.lines.length && <p className="phone-note">What you both say will appear here.</p>}
+                  {assistant.lines.map(line => (
+                    <p key={line.id} className={`call-line ${line.who}${line.cloned ? ' cloned' : ''}${line.live ? ' live' : ''}`}>
+                      <b>{line.who === 'candidate' ? 'Candidate' : line.cloned ? 'You (cloned voice)' : 'You'}</b>{line.text || '…'}
+                    </p>
+                  ))}
+                  <div ref={bottom} />
+                </div>
+              </section>
+              <section className="studio-section call-ideas" aria-label="Suggested replies">
+                <div className="phone-row">
+                  <h2><Sparkles size={18} />Suggested replies</h2>
+                  <button className="icon-button small" type="button" aria-label="New suggestions" onClick={() => void assistant.ask(true)}><RefreshCw className={assistant.thinking ? 'spin' : ''} size={16} /></button>
+                </div>
+                {!assistant.ideas.length && <p className="phone-note">{assistant.thinking ? 'Thinking…' : 'Suggestions appear when the candidate pauses. Only you can see them.'}</p>}
+                {assistant.ideas.map((idea, index) => (
+                  <div key={index} className="call-idea">
+                    <p>{idea}</p>
+                    <div className="call-actions">
+                      {assistant.clone !== 'off' && <button className="primary-button purple" type="button" disabled={!canSpeak} onClick={() => say(idea)}><Volume2 size={15} />Say it</button>}
+                      <button className="secondary-button" type="button" onClick={() => setReply(idea)}>Edit</button>
+                    </div>
+                  </div>
+                ))}
+                <label className="call-field">Your reply
+                  <textarea className="text-editor" rows={3} maxLength={1500} placeholder="Type, or tap Edit on a suggestion" value={reply} onChange={event => setReply(event.target.value)} />
+                </label>
+                {assistant.clone !== 'off' && (speaking
+                  ? <button className="danger-button" type="button" onClick={assistant.hush}><Square size={15} />{assistant.voiceState === 'preparing' ? 'Cancel' : 'Stop talking'}</button>
+                  : <button className="primary-button purple" type="button" disabled={!canSpeak || !reply.trim()} onClick={() => say(reply)}><Volume2 size={16} />Say in cloned voice</button>)}
+                <p className="phone-note" aria-live="polite">{CLONE_TEXT[assistant.clone]}</p>
+              </section>
+            </div>
+          </>
+        )}
+        <audio ref={call.speaker} autoPlay playsInline />
+        {(notice || call.error || assistant.problem) && <p className="phone-error" role="alert">{notice || call.error || assistant.problem}</p>}
       </div>
     </main>
   )

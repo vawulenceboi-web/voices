@@ -1,0 +1,181 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Ears } from './ears'
+import { Outgoing, type VoiceState } from './outgoing'
+import { suggest, type Brief, type Turn } from './service'
+
+export type Line = Turn & { id: string; live?: boolean; cloned?: boolean }
+export type CloneState = 'off' | 'warming' | 'ready' | 'failed'
+
+const KEEP_WARM_MS = 150_000
+// A quick "mm-hm" should not cut a reply off; real talking should.
+const INTERRUPT_MS = 450
+const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+  const timer = setTimeout(resolve, ms)
+  signal.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Stopped', 'AbortError')) }, { once: true })
+})
+
+/** Everything on the recruiter's page around the call: transcript, suggestions and cloned voice. */
+export function useAssistant() {
+  const [lines, setLines] = useState<Line[]>([])
+  const [ideas, setIdeas] = useState<string[]>([])
+  const [thinking, setThinking] = useState(false)
+  const [voiceState, setVoiceState] = useState<VoiceState>('idle')
+  const [clone, setClone] = useState<CloneState>('off')
+  const [problem, setProblem] = useState('')
+  const transcript = useRef<Line[]>([])
+  const live = useRef<{
+    context: AudioContext
+    token: string
+    brief: Brief
+    outgoing: Outgoing
+    make?: (text: string, signal: AbortSignal) => Promise<ArrayBuffer>
+    closing: AbortController
+    mine?: Ears
+    theirs?: Ears
+    warm?: ReturnType<typeof setInterval>
+  } | null>(null)
+  const asking = useRef<{ stop: AbortController; about: string } | null>(null)
+
+  const update = useCallback((change: (lines: Line[]) => Line[]) => {
+    transcript.current = change(transcript.current)
+    setLines(transcript.current)
+  }, [])
+
+  const ask = useCallback(async (force = false) => {
+    const now = live.current
+    if (!now) return
+    const turns = transcript.current.filter(line => line.text).map(({ who, text }) => ({ who, text }))
+    const about = turns.map(turn => turn.text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()).join('|')
+    // The final transcript usually matches the one from the pause, already answered.
+    if (!force && asking.current?.about === about) return
+    asking.current?.stop.abort()
+    const mine = asking.current = { stop: new AbortController(), about }
+    setThinking(true)
+    try {
+      await suggest(now.token, now.brief, turns, text => { if (asking.current === mine) setIdeas(text) }, mine.stop.signal)
+      if (asking.current === mine) setProblem('')
+    } catch (error) {
+      if (!mine.stop.signal.aborted) setProblem(error instanceof Error ? error.message : String(error))
+      if (asking.current === mine) asking.current = null
+    } finally {
+      if (!asking.current || asking.current === mine) setThinking(false)
+    }
+  }, [])
+
+  const listen = useCallback((who: Turn['who'], stream: MediaStream) => {
+    const now = live.current!
+    let id = ''
+    return new Ears(now.context, stream, now.token, {
+      onStart: () => {
+        const line: Line = { id: crypto.randomUUID(), who, text: '', live: true }
+        id = line.id
+        update(all => [...all.filter(item => item.text || item.live), line])
+        if (who === 'candidate') {
+          setTimeout(() => { if (now.theirs?.speaking && now.outgoing.speaking) now.outgoing.stop() }, INTERRUPT_MS)
+        }
+      },
+      onText: (text, state) => {
+        // A finished turn may arrive after the next one has begun.
+        const target = state === 'done' ? transcript.current.find(line => line.who === who && line.live)?.id : id
+        update(all => all.flatMap(line => line.id !== target ? [line] : state === 'done' && !text ? [] : [{ ...line, text: text || line.text, live: state !== 'done' }]))
+        if (who === 'candidate' && text && state !== 'talking') void ask()
+      },
+      onError: setProblem,
+    })
+  }, [ask, update])
+
+  /** Builds the outgoing sound. Must run inside the tap that starts the call. */
+  const open = useCallback(async (microphone: MediaStreamTrack, token: string, brief: Brief, passcode: string, voice?: string) => {
+    const context = new AudioContext()
+    void context.resume()
+    await context.audioWorklet.addModule('/call-audio/listener.js')
+    const closing = new AbortController()
+    const headers = { 'x-passcode': passcode, 'Content-Type': 'application/json' }
+    const make = async (text: string, signal: AbortSignal) => {
+      const ask = async (path: string, init: RequestInit) => {
+        const response = await fetch(path, { ...init, headers, signal })
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) throw new Error(data.detail || 'The cloned voice failed. Use your microphone.')
+        return data
+      }
+      let data = await ask('/api/calls/speak', { method: 'POST', body: JSON.stringify({ text, voice }) })
+      const { id } = data
+      try {
+        while (data.state !== 'done') {
+          await wait(700, signal)
+          data = await ask(`/api/clips/${id}?live=1`, {})
+          if (data.state === 'failed') throw new Error(data.detail)
+        }
+      } catch (error) {
+        if (id && signal.aborted) void fetch(`/api/calls/speak?id=${id}`, { method: 'DELETE', headers }).catch(() => undefined)
+        throw error
+      }
+      return Uint8Array.from(atob(data.audio), character => character.charCodeAt(0)).buffer
+    }
+    const outgoing = new Outgoing(context, microphone, make, setVoiceState)
+    transcript.current = []
+    setLines([])
+    setIdeas([])
+    setProblem('')
+    const now = live.current = { context, token, brief, outgoing, make, closing } as NonNullable<typeof live.current>
+    now.mine = listen('recruiter', new MediaStream([microphone]))
+    if (voice) {
+      // Starts the GPU before it is needed and keeps it from switching off mid-call.
+      const warm = () => make('Ready.', closing.signal).then(() => setClone('ready')).catch(() => { if (!closing.signal.aborted) setClone('failed') })
+      setClone('warming')
+      void warm()
+      now.warm = setInterval(warm, KEEP_WARM_MS)
+    } else setClone('off')
+    return outgoing.track
+  }, [listen])
+
+  const hear = useCallback((stream: MediaStream) => {
+    if (!live.current) return
+    live.current.theirs?.close()
+    live.current.theirs = listen('candidate', stream)
+  }, [listen])
+
+  const say = useCallback(async (text: string) => {
+    const now = live.current
+    if (!now || !text.trim()) return
+    setProblem('')
+    // The microphone would pick the clone up from the speaker.
+    now.mine?.setPaused(true)
+    const id = crypto.randomUUID()
+    try {
+      update(all => [...all, { id, who: 'recruiter', text: text.trim(), cloned: true, live: true }])
+      const heard = await now.outgoing.speak(text)
+      // Keep only what was really said, so the next suggestions make sense.
+      update(all => all.flatMap(line => line.id !== id ? [line] : heard ? [{ ...line, text: heard, live: false }] : []))
+    } catch (error) {
+      update(all => all.filter(line => line.id !== id))
+      setProblem(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (!now.outgoing.speaking) now.mine?.setPaused(false)
+    }
+  }, [update])
+
+  const hush = useCallback(() => live.current?.outgoing.stop(), [])
+
+  const close = useCallback(() => {
+    const now = live.current
+    live.current = null
+    asking.current?.stop.abort()
+    asking.current = null
+    if (!now) return
+    now.closing.abort()
+    now.outgoing.stop()
+    clearInterval(now.warm)
+    now.mine?.close()
+    now.theirs?.close()
+    void now.context.close()
+    setClone('off')
+    setThinking(false)
+  }, [])
+
+  useEffect(() => close, [close])
+
+  return { lines, ideas, thinking, voiceState, clone, problem, open, hear, say, hush, ask, close }
+}

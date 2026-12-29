@@ -259,14 +259,21 @@ phone and sent with each clip, so RunPod needs no storage.
 
 ## Live calls (`/calls` and `/call`)
 
-A browser call between a recruiter and a candidate. Built in stages: the call
-itself (done), live transcription, private reply suggestions, cloned-voice output.
+A browser call between a recruiter and a candidate. It has a
+live transcript, private reply suggestions, and typed replies in a cloned voice.
 
 - `/calls` is the recruiter's page, behind the app passcode. `/call#<token>` is
   the candidate's link. It says that AI is used, and needs their agreement before
   the microphone or the connection opens.
 - Sound goes directly between the browsers. `call-server/` is a Cloudflare Worker
-  that only introduces them. It checks tokens signed by `/api/calls`.
+  that introduces them and checks tokens signed by `/api/calls`. It keeps nothing.
+- `lib/call/segmenter.ts` finds turns and pauses on the recruiter's page. Each turn
+  is sent to the Worker, which runs Whisper, then `gpt-oss-120b` for three replies.
+  Both run on Cloudflare Workers AI, so there are no extra keys.
+- Suggestions are never spoken by themselves. The recruiter taps, edits or ignores.
+- Typed replies are split into pieces so the first can play while the rest are made
+  by Chatterbox. It stops when the candidate talks over it. Chatterbox is text to
+  speech; live voice conversion would need another model feeding `Outgoing`.
 - The outgoing sound is a replaceable track (`Call.setOutgoing`), so the cloned
   voice can take over from the microphone. It never touches the candidate's sound.
 
@@ -274,4 +281,5 @@ itself (done), live transcription, private reply suggestions, cloned-voice outpu
 |----------|-------|---------|
 | `CALL_SECRET` | Vercel and Worker secret | Same random value, at least 32 characters |
 | `NEXT_PUBLIC_CALL_SERVER` | Vercel, before building | `wss://` address of the Worker |
+| `RUNPOD_LIVE_ENDPOINT_ID` | Vercel, optional | Endpoint for calls, with an idle timeout above 150 seconds so its GPU stays on |
 | `TURN_KEY_ID`, `TURN_KEY_TOKEN` | Worker secrets, optional | Cloudflare TURN relay for networks that block direct calls |

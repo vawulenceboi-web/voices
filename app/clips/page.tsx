@@ -175,7 +175,7 @@ export default function Clips() {
   const current = voices.find(voice => voice.id === selected)
 
   return (
-    <main className="studio-shell">
+    <main className="studio-shell glass">
       <div className="studio-frame phone-test">
         <header className="studio-header">
           <div className="brand-lockup">
@@ -213,7 +213,7 @@ export default function Clips() {
               <h2>What should it say?</h2>
               <textarea className="text-editor" aria-label="Text to speak" value={text} maxLength={MAX_TEXT} rows={5} disabled={Boolean(busy)} onChange={event => setText(event.target.value)} />
               <p className="phone-note">{text.length}/{MAX_TEXT} · English works best</p>
-              <button className="primary-button" type="button" disabled={!current || !text.trim() || Boolean(busy)} onClick={speak}>
+              <button className="primary-button purple" type="button" disabled={!current || !text.trim() || Boolean(busy)} onClick={speak}>
                 {busy ? <Loader2 className="spin" size={16} /> : <Volume2 size={16} />}{busy || 'Speak'}
               </button>
               {result && <><audio controls src={result.url} /><button className="secondary-button" type="button" onClick={share}><Download size={15} />Save or share</button></>}

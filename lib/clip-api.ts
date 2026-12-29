@@ -5,6 +5,9 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 const API = process.env.RUNPOD_API_URL || 'https://api.runpod.ai/v2'
 // Not a secret: it does nothing without the key.
 const ENDPOINT = 'nx0c92rlxvlh4e'
+// Calls get their own endpoint so its GPU can stay on between replies. Until it
+// exists they share the clips one.
+const LIVE_ENDPOINT = process.env.RUNPOD_LIVE_ENDPOINT_ID?.trim() || ENDPOINT
 const MIN_PASSCODE = 8
 
 const fail = (status: number, detail: string) => Response.json({ detail }, { status })
@@ -21,15 +24,15 @@ export function denied(request: Request) {
   }
 }
 
-export async function runpod(path: string, body?: unknown) {
+export async function runpod(path: string, body?: unknown, live = false) {
   let response: Response
   try {
-    response = await fetch(`${API}/${ENDPOINT}/${path}`, {
+    response = await fetch(`${API}/${live ? LIVE_ENDPOINT : ENDPOINT}/${path}`, {
       method: body ? 'POST' : 'GET',
       headers: { Authorization: `Bearer ${process.env.RUNPOD_API_KEY?.trim()}`, 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
       cache: 'no-store',
-      signal: AbortSignal.timeout(25_000),
+      signal: AbortSignal.timeout(30_000),
     })
   } catch {
     return { error: fail(502, 'RunPod did not answer. Try again.') }

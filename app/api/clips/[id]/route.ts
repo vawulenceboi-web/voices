@@ -9,7 +9,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const { id } = await context.params
   if (!/^[A-Za-z0-9-]{1,80}$/.test(id)) return Response.json({ detail: 'Unknown clip.' }, { status: 400 })
 
-  const { data, error } = await runpod(`status/${id}`)
+  const { data, error } = await runpod(`status/${id}`, undefined, new URL(request.url).searchParams.has('live'))
   if (error) return error
   if (data.status === 'COMPLETED' && data.output?.audio) {
     return Response.json({ state: 'done', audio: data.output.audio })

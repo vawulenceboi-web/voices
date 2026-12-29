@@ -782,3 +782,237 @@ a[aria-disabled='true'] {
   font-size: 15px;
   line-height: 1.45;
 }
+
+/* White page with coloured glass. Black: main actions and the recruiter.
+   Purple: AI and the cloned voice. Burgundy: the candidate, ending and deleting. */
+.glass {
+  --black: 12 12 16;
+  --purple: 88 38 156;
+  --burgundy: 122 18 48;
+  --muted-foreground: #55535d;
+  --border: rgb(var(--black) / .1);
+  --bad: rgb(var(--burgundy));
+  position: relative;
+  isolation: isolate;
+}
+
+.glass::before {
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  background:
+    radial-gradient(60vmax 50vmax at 100% -8%, rgb(var(--purple) / .24), transparent 65%),
+    radial-gradient(55vmax 50vmax at -12% 45%, rgb(var(--burgundy) / .17), transparent 65%),
+    radial-gradient(55vmax 45vmax at 85% 110%, rgb(var(--black) / .16), transparent 65%),
+    #fff;
+  content: "";
+}
+
+.glass .studio-frame {
+  padding-top: max(24px, env(safe-area-inset-top));
+}
+
+.glass .studio-header {
+  border: 0;
+  padding-bottom: 4px;
+}
+
+.glass .studio-section {
+  border: 1px solid rgb(255 255 255 / .85);
+  border-radius: 22px;
+  background: rgb(255 255 255 / .55);
+  box-shadow: 0 12px 34px rgb(var(--black) / .09), 0 1px 0 rgb(255 255 255 / .9) inset;
+  padding: 20px;
+  backdrop-filter: blur(22px) saturate(1.5);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+}
+
+.glass .brand-mark,
+.glass .primary-button,
+.glass .danger-button {
+  --tint: var(--black);
+  border: 1px solid rgb(255 255 255 / .28);
+  background: linear-gradient(180deg, rgb(255 255 255 / .24), rgb(255 255 255 / .03) 52%), rgb(var(--tint) / .84);
+  box-shadow: 0 8px 20px rgb(var(--tint) / .26), 0 1px 0 rgb(255 255 255 / .32) inset;
+  color: #fff;
+  backdrop-filter: blur(14px) saturate(1.6);
+  -webkit-backdrop-filter: blur(14px) saturate(1.6);
+}
+
+.glass .purple { --tint: var(--purple); }
+.glass .danger-button { --tint: var(--burgundy); }
+.glass .brand-mark { border-radius: 13px; }
+
+.glass .primary-button,
+.glass .secondary-button,
+.glass .danger-button,
+.glass .icon-button {
+  min-height: 46px;
+  border-radius: 14px;
+}
+
+.glass .secondary-button,
+.glass .icon-button {
+  border-color: rgb(var(--black) / .16);
+  background: rgb(255 255 255 / .62);
+}
+
+.glass .icon-button { width: 46px; }
+
+.glass :is(button, input, textarea, select, summary):focus-visible {
+  outline: 3px solid rgb(var(--purple) / .5);
+  outline-offset: 2px;
+}
+
+.glass .text-editor,
+.glass select {
+  width: 100%;
+  border: 1px solid rgb(var(--black) / .16);
+  border-radius: 14px;
+  background: rgb(255 255 255 / .7);
+  color: inherit;
+  /* Smaller text makes iPhones zoom in. */
+  font-size: 16px;
+}
+
+.glass select {
+  height: 46px;
+  padding: 0 12px;
+}
+
+.glass input[type="radio"],
+.glass input[type="checkbox"] {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  accent-color: rgb(var(--purple));
+}
+
+.glass .phone-check { font-size: 15px; }
+
+.call-field {
+  display: grid;
+  width: 100%;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.glass .call-field .text-editor {
+  min-height: 84px;
+  font-weight: 400;
+}
+
+.call-live {
+  display: grid;
+  gap: 18px;
+}
+
+.call-live .studio-section {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+}
+
+.call-bar,
+.call-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.call-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 6px;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.call-status::before {
+  width: 9px;
+  height: 9px;
+  border-radius: 9px;
+  background: var(--warning);
+  content: "";
+}
+
+.call-status.live::before { background: var(--good); }
+
+.call-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 18px;
+}
+
+.call-lines {
+  display: grid;
+  max-height: 62vh;
+  align-content: start;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.call-line {
+  max-width: 88%;
+  justify-self: end;
+  border: 1px solid rgb(var(--tint) / .16);
+  border-radius: 16px 16px 5px 16px;
+  background: rgb(var(--tint) / .07);
+  padding: 10px 13px;
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  --tint: var(--black);
+}
+
+.call-line b {
+  display: block;
+  color: rgb(var(--tint));
+  font-size: 12px;
+}
+
+.call-line.candidate {
+  justify-self: start;
+  border-radius: 16px 16px 16px 5px;
+  --tint: var(--burgundy);
+}
+
+.call-line.cloned { --tint: var(--purple); }
+.call-line.live { border-style: dashed; }
+
+.call-ideas h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: rgb(var(--purple));
+}
+
+.call-idea {
+  display: grid;
+  gap: 10px;
+  border: 1px solid rgb(var(--purple) / .2);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgb(255 255 255 / .55), transparent), rgb(var(--purple) / .08);
+  padding: 13px;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+@media (max-width: 880px) {
+  .call-grid { grid-template-columns: 1fr; }
+  /* Replies matter most mid-call, so they come first on a phone. */
+  .call-ideas { order: -1; }
+  .call-lines { max-height: 40vh; }
+  .glass .call-bar button,
+  .glass .call-actions button { width: auto; flex: 1; }
+  .call-bar { width: 100%; }
+  .call-status { width: 100%; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass .studio-section { background: #fff; }
+}
