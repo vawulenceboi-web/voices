@@ -249,10 +249,10 @@ phone and sent with each clip, so RunPod needs no storage.
   image with the model inside, make it speak on a CPU, and publish it to
   `ghcr.io/<owner>/voices-serverless:<commit>`. Point the RunPod template at the
   new tag to use it.
-- `app/api/clips` starts and checks jobs. The RunPod key stays on the server.
+- `app/api/clips` starts and checks jobs. The RunPod key stays on the server. The
+  endpoint ID is in `lib/clip-api.ts`.
 
 | Variable | Purpose |
 |----------|---------|
 | `RUNPOD_API_KEY` | RunPod key that may run the endpoint |
-| `RUNPOD_ENDPOINT_ID` | Serverless endpoint ID |
 | `APP_PASSCODE` | At least 8 characters. Without it the app refuses to run, because every clip costs credit |
