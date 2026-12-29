@@ -1016,3 +1016,59 @@ a[aria-disabled='true'] {
 @media (prefers-reduced-transparency: reduce) {
   .glass .studio-section { background: #fff; }
 }
+
+.home-tiles {
+  display: grid;
+  gap: 16px;
+}
+
+.home-tile {
+  --tint: var(--black);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 116px;
+  border: 1px solid rgb(255 255 255 / .28);
+  border-radius: 24px;
+  background: linear-gradient(180deg, rgb(255 255 255 / .24), rgb(255 255 255 / .03) 52%), rgb(var(--tint) / .86);
+  box-shadow: 0 14px 32px rgb(var(--tint) / .28), 0 1px 0 rgb(255 255 255 / .32) inset;
+  color: #fff;
+  padding: 20px;
+  font-size: 15px;
+  line-height: 1.4;
+  text-decoration: none;
+}
+
+.home-tile span { flex: 1; }
+.home-tile svg { flex: none; }
+.home-tile b { display: block; font-size: 21px; }
+
+.app-tabs {
+  display: flex;
+  gap: 4px;
+  border: 1px solid rgb(var(--black) / .1);
+  border-radius: 16px;
+  background: rgb(255 255 255 / .55);
+  padding: 4px;
+}
+
+.app-tabs a {
+  flex: 1;
+  border-radius: 12px;
+  color: inherit;
+  padding: 11px;
+  font-size: 15px;
+  font-weight: 650;
+  text-align: center;
+  text-decoration: none;
+}
+
+.app-tabs a[aria-current] {
+  background: rgb(var(--black) / .84);
+  color: #fff;
+}
+
+.glass a:focus-visible {
+  outline: 3px solid rgb(var(--purple) / .5);
+  outline-offset: 2px;
+}

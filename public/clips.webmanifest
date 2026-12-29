@@ -3,7 +3,7 @@
   "short_name": "My Voice",
   "id": "/clips",
   "start_url": "/clips",
-  "scope": "/clips",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#ffffff",
   "theme_color": "#ffffff",

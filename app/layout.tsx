@@ -2,8 +2,8 @@ import type { Metadata, Viewport } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'Voice Studio',
-  description: 'Private Chatterbox voice studio.',
+  title: 'Voices',
+  description: 'Voice clips and calls.',
 }
 
 export const viewport: Viewport = {

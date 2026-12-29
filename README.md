@@ -213,6 +213,9 @@ cd server && ./.venv/bin/python -m pytest tests -q
       (The header size fields of converted uploads are now patched — the
       `getnframes()` → 2147483647 issue is resolved.)
 
+The home page (`/`) links to `/clips` and `/calls`. The first dashboard, which needs
+the FastAPI backend running, is at `/studio`.
+
 ## On-device voice test (`/phone-test`)
 
 Runs Chatterbox entirely in the browser, with no RunPod. It downloads about

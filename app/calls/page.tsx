@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Copy, Lock, Mic, MicOff, Phone, PhoneOff, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react'
+import { AppTabs } from '@/components/app-tabs'
 import { toWav } from '@/lib/phone-voice'
 import { loadState } from '@/lib/phone-store'
 import { startCall, type Brief } from '@/lib/call/service'
@@ -110,6 +111,7 @@ export default function HostCall() {
             </div>
           )}
         </header>
+        {!active && <AppTabs current="/calls" />}
 
         {passcode === '' && (
           <form className="studio-section" onSubmit={event => { event.preventDefault(); localStorage.setItem(PASSCODE_KEY, entry.trim()); setPasscode(entry.trim()); setNotice('') }}>

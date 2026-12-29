@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Download, Loader2, Lock, Mic2, Plus, Trash2, Volume2 } from 'lucide-react'
+import { AppTabs } from '@/components/app-tabs'
 import { extractReference, SAMPLE_RATE, toWav } from '@/lib/phone-voice'
 import { loadState, saveState } from '@/lib/phone-store'
 
@@ -183,6 +184,7 @@ export default function Clips() {
             <h1>My Voice</h1>
           </div>
         </header>
+        <AppTabs current="/clips" />
 
         {loaded && !passcode && (
           <form className="studio-section" onSubmit={event => { event.preventDefault(); localStorage.setItem(PASSCODE_KEY, entry.trim()); setPasscode(entry.trim()); setError('') }}>
