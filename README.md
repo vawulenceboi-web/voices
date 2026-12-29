@@ -266,7 +266,7 @@ live transcript, private reply suggestions, and typed replies in a cloned voice.
   the candidate's link. It says that AI is used, and needs their agreement before
   the microphone or the connection opens.
 - Sound goes directly between the browsers. `call-server/` is a Cloudflare Worker
-  that introduces them and checks tokens signed by `/api/calls`. It keeps nothing.
+  that introduces them and signs their links after asking `/api/calls` to check the passcode. It keeps nothing.
 - `lib/call/segmenter.ts` finds turns and pauses on the recruiter's page. Each turn
   is sent to the Worker, which runs Whisper, then `gpt-oss-120b` for three replies.
   Both run on Cloudflare Workers AI, so there are no extra keys.
@@ -279,7 +279,6 @@ live transcript, private reply suggestions, and typed replies in a cloned voice.
 
 | Variable | Where | Purpose |
 |----------|-------|---------|
-| `CALL_SECRET` | Vercel and Worker secret | Same random value, at least 32 characters |
-| `NEXT_PUBLIC_CALL_SERVER` | Vercel, before building | `wss://` address of the Worker |
-| `RUNPOD_LIVE_ENDPOINT_ID` | Vercel, optional | Endpoint for calls, with an idle timeout above 150 seconds so its GPU stays on |
+| `CALL_SECRET` | Worker secret | Random, at least 32 characters. Signs the call links |
+| `NEXT_PUBLIC_CALL_SERVER` | Optional, before building | `wss://` address of another Worker, for testing |
 | `TURN_KEY_ID`, `TURN_KEY_TOKEN` | Worker secrets, optional | Cloudflare TURN relay for networks that block direct calls |

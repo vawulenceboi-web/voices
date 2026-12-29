@@ -5,9 +5,8 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 const API = process.env.RUNPOD_API_URL || 'https://api.runpod.ai/v2'
 // Not a secret: it does nothing without the key.
 const ENDPOINT = 'nx0c92rlxvlh4e'
-// Calls get their own endpoint so its GPU can stay on between replies. Until it
-// exists they share the clips one.
-const LIVE_ENDPOINT = process.env.RUNPOD_LIVE_ENDPOINT_ID?.trim() || ENDPOINT
+// Calls get their own, whose GPU stays on between replies (180 s idle timeout).
+const LIVE_ENDPOINT = 'gbk8jw7z9h3z55'
 const MIN_PASSCODE = 8
 
 const fail = (status: number, detail: string) => Response.json({ detail }, { status })

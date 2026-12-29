@@ -26,7 +26,35 @@ Rules:
 
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
 
-/** Tokens are made by lib/call/token.ts: "<room>.<role>.<expiry>.<signature>". */
+const INVITE_HOURS = 24
+const toUrl = data => btoa(String.fromCharCode(...data)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+
+/** Whoever holds a token can join that call as that side. */
+async function makeTokens(secret) {
+  const encoder = new TextEncoder()
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const room = [...crypto.getRandomValues(new Uint8Array(16))].map(value => value.toString(16).padStart(2, '0')).join('')
+  const expiry = Math.floor(Date.now() / 1000) + INVITE_HOURS * 3600
+  const sign = async role => {
+    const body = `${room}.${role}.${expiry}`
+    return `${body}.${toUrl(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(body))))}`
+  }
+  return { host: await sign('host'), guest: await sign('guest') }
+}
+
+/** The passcode lives with the site, so the site is asked whether it is right. */
+async function start(request, env, origin) {
+  const answer = await fetch(`${origin}/api/calls`, {
+    method: 'POST',
+    headers: { 'x-passcode': request.headers.get('x-passcode') || '' },
+    redirect: 'manual',
+  })
+  if (answer.status === 200 && (await answer.json()).ok === true) return Response.json(await makeTokens(env.CALL_SECRET))
+  const { detail } = await answer.json().catch(() => ({}))
+  return Response.json({ detail: detail || 'Could not check your passcode. Try again.' }, { status: [401, 503].includes(answer.status) ? answer.status : 502 })
+}
+
+/** "<room>.<role>.<expiry>.<signature>". */
 async function readToken(token, secret) {
   try {
     const [room, role, expiry, signature, extra] = token.split('.')
@@ -95,10 +123,12 @@ async function suggest(request, env) {
 /** Transcription and suggestions, for the recruiter's page only. Nothing is kept. */
 async function assist(request, env, origin) {
   const path = new URL(request.url).pathname
-  const cors = { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Headers': 'authorization, content-type', 'Access-Control-Max-Age': '86400', Vary: 'Origin' }
+  const cors = { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Headers': 'authorization, content-type, x-passcode', 'Access-Control-Max-Age': '86400', Vary: 'Origin' }
   let response
   if (request.method === 'OPTIONS') response = new Response(null, { status: 204 })
-  else {
+  else if (path === '/start' && request.method === 'POST') {
+    response = await start(request, env, origin).catch(() => Response.json({ detail: 'Could not check your passcode. Try again.' }, { status: 502 }))
+  } else {
     const access = await readToken((request.headers.get('Authorization') || '').replace(/^Bearer /, ''), env.CALL_SECRET)
     const action = { '/transcribe': transcribe, '/suggest': suggest }[path]
     if (access?.role !== 'host') response = Response.json({ detail: 'This call link has expired.' }, { status: 403 })

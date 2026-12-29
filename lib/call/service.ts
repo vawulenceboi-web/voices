@@ -1,5 +1,9 @@
 // Calls from the recruiter's page to the call server. The host token proves who asks.
-const HTTP = (process.env.NEXT_PUBLIC_CALL_SERVER || '').replace(/^ws/, 'http')
+/** Address of call-server/. Not a secret: it only answers our own site. */
+export const SERVER = process.env.NEXT_PUBLIC_CALL_SERVER || 'wss://voices-calls.ekobake14576.workers.dev'
+const HTTP = SERVER.replace(/^ws/, 'http')
+
+export const startCall = (passcode: string) => fetch(`${HTTP}/start`, { method: 'POST', headers: { 'x-passcode': passcode } })
 
 export type Turn = { who: 'candidate' | 'recruiter'; text: string }
 export type Brief = { job: string; policies: string; pay: string; resume: string }

@@ -1,3 +1,5 @@
+import { SERVER } from './service'
+
 // One side of a call. The host always makes the offer, so both sides never
 // negotiate at once. Outgoing sound is a replaceable track: the microphone now,
 // the cloned voice later. Incoming sound is only ever handed to the page.
@@ -19,7 +21,6 @@ type Signal = {
   candidate?: RTCIceCandidateInit
 }
 
-const SERVER = process.env.NEXT_PUBLIC_CALL_SERVER || ''
 const LOST_AFTER_MS = 4000
 
 export class Call {

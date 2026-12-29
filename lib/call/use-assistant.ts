@@ -6,9 +6,11 @@ import { Outgoing, type VoiceState } from './outgoing'
 import { suggest, type Brief, type Turn } from './service'
 
 export type Line = Turn & { id: string; live?: boolean; cloned?: boolean }
-export type CloneState = 'off' | 'warming' | 'ready' | 'failed'
+export type CloneState = 'off' | 'waiting' | 'warming' | 'ready' | 'failed'
 
 const KEEP_WARM_MS = 150_000
+// A forgotten call must not keep the GPU on.
+const QUIET_MS = 10 * 60_000
 // A quick "mm-hm" should not cut a reply off; real talking should.
 const INTERRUPT_MS = 450
 const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -34,7 +36,10 @@ export function useAssistant() {
     closing: AbortController
     mine?: Ears
     theirs?: Ears
-    warm?: ReturnType<typeof setInterval>
+    warm?: () => void
+    warming?: ReturnType<typeof setInterval>
+    connected?: boolean
+    lastSpeech: number
   } | null>(null)
   const asking = useRef<{ stop: AbortController; about: string } | null>(null)
 
@@ -69,6 +74,7 @@ export function useAssistant() {
     let id = ''
     return new Ears(now.context, stream, now.token, {
       onStart: () => {
+        now.lastSpeech = Date.now()
         const line: Line = { id: crypto.randomUUID(), who, text: '', live: true }
         id = line.id
         update(all => [...all.filter(item => item.text || item.live), line])
@@ -119,14 +125,15 @@ export function useAssistant() {
     setLines([])
     setIdeas([])
     setProblem('')
-    const now = live.current = { context, token, brief, outgoing, make, closing } as NonNullable<typeof live.current>
+    const now = live.current = { context, token, brief, outgoing, make, closing, lastSpeech: Date.now() } as NonNullable<typeof live.current>
     now.mine = listen('recruiter', new MediaStream([microphone]))
     if (voice) {
-      // Starts the GPU before it is needed and keeps it from switching off mid-call.
-      const warm = () => make('Ready.', closing.signal).then(() => setClone('ready')).catch(() => { if (!closing.signal.aborted) setClone('failed') })
-      setClone('warming')
-      void warm()
-      now.warm = setInterval(warm, KEEP_WARM_MS)
+      now.warm = () => {
+        if (!now.connected || Date.now() - now.lastSpeech > QUIET_MS) return
+        make('Ready.', closing.signal).then(() => setClone('ready')).catch(() => { if (!closing.signal.aborted) setClone('failed') })
+      }
+      now.warming = setInterval(now.warm, KEEP_WARM_MS)
+      setClone('waiting')
     } else setClone('off')
     return outgoing.track
   }, [listen])
@@ -136,6 +143,17 @@ export function useAssistant() {
     live.current.theirs?.close()
     live.current.theirs = listen('candidate', stream)
   }, [listen])
+
+  /** The GPU is billed while it is on, so it only runs while someone is there. */
+  const connected = useCallback((here: boolean) => {
+    const now = live.current
+    if (!now || Boolean(now.connected) === here) return
+    now.connected = here
+    if (!here || !now.warm) return
+    now.lastSpeech = Date.now()
+    setClone(state => state === 'ready' ? state : 'warming')
+    now.warm()
+  }, [])
 
   const say = useCallback(async (text: string) => {
     const now = live.current
@@ -167,7 +185,7 @@ export function useAssistant() {
     if (!now) return
     now.closing.abort()
     now.outgoing.stop()
-    clearInterval(now.warm)
+    clearInterval(now.warming)
     now.mine?.close()
     now.theirs?.close()
     void now.context.close()
@@ -177,5 +195,5 @@ export function useAssistant() {
 
   useEffect(() => close, [close])
 
-  return { lines, ideas, thinking, voiceState, clone, problem, open, hear, say, hush, ask, close }
+  return { lines, ideas, thinking, voiceState, clone, problem, open, hear, connected, say, hush, ask, close }
 }

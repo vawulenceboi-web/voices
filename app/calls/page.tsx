@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Copy, Lock, Mic, MicOff, Phone, PhoneOff, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react'
 import { toWav } from '@/lib/phone-voice'
 import { loadState } from '@/lib/phone-store'
-import type { Brief } from '@/lib/call/service'
+import { startCall, type Brief } from '@/lib/call/service'
 import { useAssistant } from '@/lib/call/use-assistant'
 import { STATE_TEXT, useCall } from '@/lib/call/use-call'
 
@@ -20,7 +20,7 @@ const FIELDS: { key: keyof Brief; label: string; hint: string }[] = [
   { key: 'policies', label: 'Recruitment policies', hint: 'Visas, notice periods, next steps' },
   { key: 'resume', label: 'Candidate résumé', hint: 'Paste it here. It is not saved on this device.' },
 ]
-const CLONE_TEXT = { off: '', warming: 'Cloned voice: getting ready…', ready: 'Cloned voice: ready', failed: 'Cloned voice: not available, use your microphone' }
+const CLONE_TEXT = { off: '', waiting: 'Cloned voice: starts when the candidate joins', warming: 'Cloned voice: getting ready…', ready: 'Cloned voice: ready', failed: 'Cloned voice: not available, use your microphone' }
 
 const toBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
   const reader = new FileReader()
@@ -50,6 +50,8 @@ export default function HostCall() {
   })
   const active = call.state !== 'idle' && call.state !== 'ended'
   const speaking = assistant.voiceState !== 'idle'
+  const { connected } = assistant
+  useEffect(() => connected(call.state === 'live'), [connected, call.state])
   const canSpeak = call.state === 'live' && assistant.clone === 'ready'
   const bottom = useRef<HTMLDivElement>(null)
 
@@ -70,7 +72,7 @@ export default function HostCall() {
   const begin = async () => {
     setNotice('')
     const voice = voices.find(item => item.id === voiceId)
-    const response = await fetch('/api/calls', { method: 'POST', headers: { 'x-passcode': passcode || '' } }).catch(() => undefined)
+    const response = await startCall(passcode || '').catch(() => undefined)
     const data = await response?.json().catch(() => undefined)
     if (response?.status === 401) {
       localStorage.removeItem(PASSCODE_KEY)
@@ -145,7 +147,7 @@ export default function HostCall() {
               {!voices.length && <p className="phone-note">Add a voice in My Voice to use it here.</p>}
               {voiceId && (
                 <>
-                  <p className="phone-note">You talk with your microphone as usual, and can have typed replies spoken in this voice. The GPU is billed for the whole call.</p>
+                  <p className="phone-note">You talk with your microphone as usual, and can have typed replies spoken in this voice. The GPU is billed from when the candidate joins until about 3 minutes after the call.</p>
                   <label className="phone-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />This is my voice, or I have permission to use it on calls</label>
                 </>
               )}
