@@ -14,7 +14,6 @@ const MAX_TEXT = 200
 const RUNNING_KEY = 'phone-test-running'
 const REPORT_KEY = 'phone-test-report'
 const CONTINUE_KEY = 'phone-test-continue'
-const CRASHES_KEY = 'phone-test-crashes'
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(2)} GB`
 
 export default function PhoneTest() {
@@ -53,11 +52,9 @@ export default function PhoneTest() {
       if (crashed) {
         localStorage.removeItem(RUNNING_KEY)
         note(`CLOSED DURING: ${crashed}`)
-        // Try again by itself, but not forever if the same work keeps failing.
-        const crashes = Number(localStorage.getItem(CRASHES_KEY) || 0) + 1
-        localStorage.setItem(CRASHES_KEY, String(crashes))
-        if (crashes <= 2) localStorage.setItem(CONTINUE_KEY, '1')
-        else setError(`The page keeps closing during: ${crashed}. Please send me the report below.`)
+        // Never restart work by itself after a crash: Safari blocks pages that crash in a loop.
+        localStorage.removeItem(CONTINUE_KEY)
+        setError(`The phone closed the page during: ${crashed}. Nothing is lost. ${crashed.includes('(GPU)') ? 'I turned the graphics chip off for the next try. ' : ''}Please send me the report below.`)
       }
       const resume = localStorage.getItem(CONTINUE_KEY)
       localStorage.removeItem(CONTINUE_KEY)
@@ -66,7 +63,7 @@ export default function PhoneTest() {
         gpu = Boolean(await (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu?.requestAdapter())
       } catch { /* no GPU access */ }
       setHasGpu(gpu)
-      setUseGpu(gpu)
+      setUseGpu(gpu && !crashed?.includes('(GPU)'))
       note(`GPU ${gpu ? 'yes' : 'no'}, multi-core ${crossOriginIsolated ? 'yes' : 'no'}, cores ${navigator.hardwareConcurrency}`)
       note(navigator.userAgent)
       try {
@@ -77,12 +74,15 @@ export default function PhoneTest() {
         if (saved) setReference({ ...saved, url: URL.createObjectURL(toWav(saved.audio)) })
         const unfinished = await loadState<Job>('job')
         if (unfinished && saved) {
+          if (crashed?.includes('(GPU)')) {
+            unfinished.gpu = false
+            await saveState('job', unfinished)
+          }
           setJob(unfinished)
           setText(unfinished.text)
         }
-        // Once started, setup and speech carry on without another tap.
-        if (stored.onDevice > 0 && stored.ready < TOTAL_BYTES) await download()
-        else if (resume && unfinished && saved && stored.ready === TOTAL_BYTES) await generate(unfinished, saved)
+        // Only a planned reload carries on without a tap.
+        if (resume && !crashed && unfinished && saved && stored.ready === TOTAL_BYTES) await generate(unfinished, saved)
       } catch {
         setReady(false)
         setError('This browser will not let the page store files. Turn off Private Browsing and reload.')
@@ -124,6 +124,7 @@ export default function PhoneTest() {
 
   const download = (files: File[] = []) => run('download', async () => {
     const started = performance.now()
+    localStorage.setItem(RUNNING_KEY, 'Setup')
     await downloadModel(setBytes, files)
     note(`Model ${files.length ? 'loaded from Files' : 'downloaded'}: ${((performance.now() - started) / 1000).toFixed(0)}s`)
     setReady(true)
@@ -150,7 +151,6 @@ export default function PhoneTest() {
     const started = performance.now()
     const save = async (next: Job) => { await saveState('job', next); setJob(next) }
     const current = unfinished ?? { text, gpu: useGpu }
-    if (!unfinished) localStorage.removeItem(CRASHES_KEY)
     await save(current)
     if (!from.voice) {
       const voice = await learnVoice(from.audio, hooks)
@@ -164,7 +164,6 @@ export default function PhoneTest() {
     }
     const samples = await speak(current, from.voice, save, hooks)
     await clearState('job')
-    localStorage.removeItem(CRASHES_KEY)
     setJob(null)
     if (result) URL.revokeObjectURL(result)
     setResult(URL.createObjectURL(toWav(samples)))
@@ -196,7 +195,7 @@ export default function PhoneTest() {
               <p className="phone-note">{gb(TOTAL_BYTES)}, saved on this phone. If it stops, it carries on from where it was.</p>
               <button className="primary-button" type="button" disabled={ready === null || Boolean(busy)} onClick={() => download()}>
                 {busy === 'download' ? <Loader2 className="spin" size={16} /> : <Download size={16} />}
-                {busy === 'download' ? `${gb(bytes)} of ${gb(TOTAL_BYTES)}` : bytes ? `Continue download (${gb(bytes)} saved)` : 'Download model'}
+                {busy === 'download' ? `${gb(bytes)} of ${gb(TOTAL_BYTES)}` : bytes ? `Finish setup (${gb(bytes)} already on this phone)` : 'Download model'}
               </button>
               <details className="phone-backup">
                 <summary>Keep a copy in the Files app</summary>

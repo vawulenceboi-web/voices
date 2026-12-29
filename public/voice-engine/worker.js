@@ -8,6 +8,7 @@ const LAYERS = 30
 
 let ort
 const say = text => postMessage({ type: 'progress', text })
+const mb = bytes => Math.round(bytes / 1e6)
 
 async function loadRuntime(gpu, threads) {
   ort = await import(gpu ? '/ort/ort.webgpu.bundle.min.mjs' : '/ort/ort.wasm.bundle.min.mjs')
@@ -22,10 +23,13 @@ const files = []
 // the buffer it is given. This stand-in reads each slice from disk on demand, so
 // the weights are never held in memory a second time.
 class DiskBytes extends Uint8Array {
-  constructor(file) {
+  constructor(file, name) {
     super(0)
     this.file = file
     this.size = file.getSize()
+    this.name = name.split('.')[0]
+    this.total = 0
+    this.reported = 0
   }
   get byteLength() { return this.size }
   get length() { return this.size }
@@ -36,6 +40,8 @@ class DiskBytes extends Uint8Array {
     if (!this.scratch || this.scratch.length < size) this.scratch = new Uint8Array(size)
     const out = new Uint8Array(this.scratch.buffer, 0, size)
     if (this.file.read(out, { at: start }) !== out.length) throw new Error('Model file is incomplete')
+    this.total += size
+    if (this.total - this.reported > 2e7) say(`Loading ${this.name}: ${mb(this.reported = this.total)} of ${mb(this.size)} MB`)
     return out
   }
 }
@@ -44,7 +50,7 @@ async function openFile(name) {
   const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('voice-model-v1')
   const file = await (await dir.getFileHandle(name)).createSyncAccessHandle()
   files.push(file)
-  return new DiskBytes(file)
+  return new DiskBytes(file, name)
 }
 
 async function open(graph, weights, name, options = {}) {
@@ -56,6 +62,7 @@ async function open(graph, weights, name, options = {}) {
     externalData: [{ path: name, data: weights }],
   })
   sessions.push(session)
+  say(`Loaded ${name.split('.')[0]}`)
   while (files.length) files.pop().close()
   return session
 }
@@ -141,6 +148,7 @@ async function speak({ ids, voice, gpu, maxTokens, sampling }) {
       attention_mask: new ort.Tensor('int64', new BigInt64Array(length).fill(1n), [1, length]),
       ...past,
     })
+    if (step === 0) say('First sound planned')
     const vocab = out.logits.dims[2]
     const next = pick(Float32Array.from(out.logits.data.subarray(out.logits.data.length - vocab)), seen, sampling)
     for (const t of Object.values(past)) t.dispose()

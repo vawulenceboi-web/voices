@@ -130,7 +130,7 @@ async function fetchChunk(part: Part, start: number, size: number, onBytes: (rec
       return data
     } catch (error) {
       if (attempt >= 4) {
-        throw new Error(`${error instanceof Error ? error.message : error}. Your progress is saved; tap Continue download.`)
+        throw new Error(`${error instanceof Error ? error.message : error}. Your progress is saved; tap Finish setup.`)
       }
       await new Promise(resolve => setTimeout(resolve, 2000 * 2 ** attempt))
     }
@@ -146,9 +146,10 @@ export async function downloadModel(onProgress: (bytes: number) => void, files: 
   const dir = await directory()
   let { ready: finished } = await storedBytes()
   onProgress(finished)
-  const store = openStore()
-  try {
-    for (const part of PARTS) {
+  for (const part of PARTS) {
+    // A new writer per part, so its used buffers are released along the way.
+    const store = openStore()
+    try {
       const saved = await savedSize(dir, part)
       const name = part.file.slice('onnx/'.length)
       const expected = part.file.endsWith('conditional_decoder.onnx_data') ? DECODER_BYTES : part.size
@@ -169,9 +170,9 @@ export async function downloadModel(onProgress: (bytes: number) => void, files: 
         finished += chunk.size
         onProgress(finished)
       }
+    } finally {
+      store.close()
     }
-  } finally {
-    store.close()
   }
 }
 
