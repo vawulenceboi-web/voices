@@ -668,3 +668,63 @@ a[aria-disabled='true'] {
     min-height: 180px;
   }
 }
+
+.phone-test {
+  display: grid;
+  max-width: 560px;
+  gap: 22px;
+}
+
+.phone-test .studio-section {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+
+.phone-test audio,
+.phone-test textarea,
+.phone-test .progress-track,
+.phone-row {
+  width: 100%;
+}
+
+.phone-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.phone-note {
+  color: var(--muted-foreground);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.phone-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.phone-error {
+  color: var(--bad);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.phone-report {
+  width: 100%;
+  margin: 0;
+  border-radius: 8px;
+  background: var(--muted);
+  padding: 12px;
+  font-family: var(--app-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

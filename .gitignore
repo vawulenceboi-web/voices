@@ -27,3 +27,6 @@ server/.env
 # Python
 __pycache__/
 *.py[cod]
+
+# Copied from node_modules by tools/copy-ort.mjs
+public/ort/
