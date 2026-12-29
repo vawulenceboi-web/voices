@@ -1,0 +1,5 @@
+chatterbox-tts==0.1.7
+runpod==1.10.0
+soundfile>=0.13,<1
+# Chatterbox's watermarker still imports pkg_resources, which newer versions removed.
+setuptools<81
