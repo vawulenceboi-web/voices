@@ -3,6 +3,8 @@
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
   "vars": { "ALLOWED_ORIGINS": "https://voices-woad.vercel.app" },
+  // Request logs stay off so that call links never end up in them.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
   "ai": { "binding": "AI" },
   "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]

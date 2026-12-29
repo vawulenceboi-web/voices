@@ -162,7 +162,7 @@ export default function HostCall() {
           <>
             {call.state !== 'live' && (
               <section className="studio-section call-invite">
-                <p className="phone-note">Send this link to the candidate and keep this page open. It works for 24 hours. They will be told that AI is used before they join.</p>
+                <p className="phone-note">Send this link to the candidate and keep this page on screen. They must open it on a different phone or computer. It works for 24 hours. They will be told that AI is used before they join.</p>
                 <button className="secondary-button" type="button" onClick={() => void copy('invite', invite)}><Copy size={16} />{copied === 'invite' ? 'Copied' : 'Copy invite link'}</button>
               </section>
             )}

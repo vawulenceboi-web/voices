@@ -187,8 +187,13 @@ export class Room extends DurableObject {
   webSocketMessage(socket, message) {
     if (typeof message !== 'string' || message.length > MAX_MESSAGE) return
     if (message === 'ping') return socket.send('pong')
-    let type
-    try { type = JSON.parse(message).type } catch { return }
+    let signal
+    try { signal = JSON.parse(message) } catch { return }
+    const { type } = signal ?? {}
+    if (type === 'report') {
+      const word = value => String(value).replace(/[^a-z+]/g, '').slice(0, 40)
+      console.log(JSON.stringify({ event: 'connection problem', role: this.ctx.getTags(socket)[0], state: word(signal.state), mine: word(signal.mine), theirs: word(signal.theirs) }))
+    }
     if (RELAYED.includes(type)) this.tell(this.ctx.getTags(socket)[0], message)
   }
 

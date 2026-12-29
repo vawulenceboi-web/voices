@@ -19,9 +19,15 @@ type Signal = {
   ice?: RTCIceServer[]
   sdp?: string
   candidate?: RTCIceCandidateInit
+  state?: string
+  mine?: string
+  theirs?: string
 }
 
 const LOST_AFTER_MS = 4000
+const RETRY_MS = 8000
+const SLOW_MS = 20_000
+const SLOW_TEXT = 'Still trying to connect. Both people must keep the call open on screen, each on their own phone or computer.'
 
 export class Call {
   private client = crypto.randomUUID()
@@ -34,6 +40,9 @@ export class Call {
   private retries = 0
   private ended = false
   private wasLive = false
+  /** Whether the server says the other side has the call open. */
+  private here = false
+  private greeting = 0
   private timers = new Set<ReturnType<typeof setTimeout>>()
   private heartbeat?: ReturnType<typeof setInterval>
   // Signals are handled strictly in order; each one may await.
@@ -42,6 +51,17 @@ export class Call {
   constructor(private role: 'host' | 'guest', private token: string, private track: MediaStreamTrack, private events: Events) {
     this.events.onState('connecting')
     this.open()
+    document.addEventListener('visibilitychange', this.wake)
+    window.addEventListener('online', this.wake)
+  }
+
+  /** Phones pause pages that are off screen, which can leave a dead link that still looks open. */
+  private wake = () => {
+    if (this.ended || document.hidden || this.connected) return
+    this.retries = 0
+    const old = this.socket
+    this.open()
+    old?.close()
   }
 
   /** Swaps what the other side hears without reconnecting. */
@@ -62,6 +82,8 @@ export class Call {
     this.ended = true
     this.timers.forEach(clearTimeout)
     clearInterval(this.heartbeat)
+    document.removeEventListener('visibilitychange', this.wake)
+    window.removeEventListener('online', this.wake)
     this.peer?.close()
     this.socket?.close(1000)
     this.events.onState('ended')
@@ -107,11 +129,13 @@ export class Call {
       case 'welcome':
         this.retries = 0
         this.ice = signal.ice || []
-        if (signal.peer) this.hello()
+        this.here = Boolean(signal.peer)
+        if (this.here) this.hello()
         else if (!this.connected) this.events.onState('waiting')
         break
       case 'peer':
-        if (signal.here) this.hello()
+        this.here = Boolean(signal.here)
+        if (this.here) this.hello()
         else if (!this.connected) this.events.onState(this.wasLive ? 'reconnecting' : 'waiting')
         break
       case 'hello': {
@@ -146,7 +170,25 @@ export class Call {
 
   private get connected() { return this.peer?.connectionState === 'connected' }
 
-  private hello() { this.send({ type: 'hello', client: this.client }) }
+  private hello() {
+    this.send({ type: 'hello', client: this.client })
+    if (!this.connected && !this.wasLive) this.events.onState('connecting')
+    // The other page may be paused, so the guest keeps asking until an offer comes.
+    const greeting = ++this.greeting
+    const before = this.peerId
+    if (this.role === 'guest') this.later(() => { if (greeting === this.greeting && before === this.peerId && this.here && !this.connected) this.hello() }, RETRY_MS)
+    this.watch()
+  }
+
+  private slow?: ReturnType<typeof setTimeout>
+  private watch() {
+    if (this.slow || this.connected) return
+    this.slow = setTimeout(() => {
+      this.slow = undefined
+      if (!this.ended && this.here && !this.connected) this.events.onError(SLOW_TEXT)
+    }, SLOW_MS)
+    this.timers.add(this.slow)
+  }
 
   private async flush() {
     const ready = this.early.filter(item => item.id === this.peerId)
@@ -166,12 +208,22 @@ export class Call {
       if (peer !== this.peer || this.ended) return
       if (peer.connectionState === 'connected') {
         this.wasLive = true
+        clearTimeout(this.slow)
+        this.slow = undefined
+        this.events.onError('')
         this.events.onState('live')
       } else if (peer.connectionState === 'disconnected' || peer.connectionState === 'failed') {
-        this.events.onState('reconnecting')
+        this.events.onState(this.wasLive ? 'reconnecting' : 'connecting')
+        this.report(peer)
         this.later(() => { if (peer === this.peer && !this.connected) void this.recover() }, LOST_AFTER_MS)
       }
     }
+  }
+
+  /** Says what kind of route failed, never the addresses, so logs can explain it. */
+  private report(peer: RTCPeerConnection) {
+    const kinds = (sdp?: string) => [...new Set([...(sdp || '').matchAll(/ typ (\w+)/g)].map(match => match[1]))].join('+') || 'none'
+    this.send({ type: 'report', state: peer.connectionState, mine: kinds(peer.localDescription?.sdp), theirs: kinds(peer.remoteDescription?.sdp) })
   }
 
   private recover() {
@@ -187,7 +239,7 @@ export class Call {
     await this.peer!.setLocalDescription()
     this.send({ type: 'offer', id, sdp: this.peer!.localDescription!.sdp })
     // The offer may be lost while the other side is offline.
-    this.later(() => { if (this.peerId === id && !this.connected && this.wasLive) void this.recover() }, LOST_AFTER_MS * 3)
+    this.later(() => { if (this.peerId === id && !this.connected && (this.here || this.wasLive)) void this.recover() }, LOST_AFTER_MS * 3)
   }
 }
 
