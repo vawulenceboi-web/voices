@@ -6,7 +6,7 @@ const HTTP = SERVER.replace(/^ws/, 'http')
 export const startCall = (passcode: string) => fetch(`${HTTP}/start`, { method: 'POST', headers: { 'x-passcode': passcode } })
 
 export type Turn = { who: 'candidate' | 'recruiter'; text: string }
-export type Brief = { job: string; policies: string; pay: string; resume: string }
+export type Brief = { job: string; resume: string }
 
 function wav16(samples: Float32Array) {
   const view = new DataView(new ArrayBuffer(44 + samples.length * 2))

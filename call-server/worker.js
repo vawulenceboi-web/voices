@@ -18,7 +18,10 @@ const INSTRUCTIONS = `You help a recruiter during a live call with a job candida
 Write exactly 3 different replies the recruiter could say next, one per line, with no numbering, labels or quotes. Each is one or two short sentences in natural spoken English. If the candidate asked something, the first line answers it.
 
 Rules:
-- Use only facts in the brief. If something is not there, say the recruiter will check and follow up. Never invent pay, benefits, dates, promises or decisions.
+- State a fact about the job, company or hiring process only if the brief says it. If it is missing, only say the recruiter will check and follow up. Do not guess, and do not describe what is usual or typical.
+- Never leave a blank or a [placeholder] to fill in.
+- Never invent pay, benefits, dates, interview steps, promises or decisions.
+- Speak about the candidate's experience only from the résumé or what they said on this call, never from the job details. If neither says, ask them about it instead.
 - Do not ask or comment on age, health, disability, pregnancy, family, religion, ethnicity, nationality, sexual orientation or politics. If the candidate raises one, steer kindly back to the job. Asking whether they may work in the job's location is fine.
 - Never ask for passwords, codes, bank details, payments or identity documents.
 - If the candidate asks whether they are hearing AI, answer truthfully: the recruiter is a real person who uses AI for suggested replies and may use an AI version of their voice.
@@ -107,12 +110,12 @@ async function suggest(request, env) {
   const body = await request.text()
   if (body.length > MAX_SUGGEST) return Response.json({ detail: 'The job details are too long.' }, { status: 413 })
   const { brief = {}, turns = [] } = JSON.parse(body)
-  const section = (title, text) => `## ${title}\n${String(text || '').trim() || 'Not given.'}`
+  const section = (title, text, missing) => `## ${title}\n${String(text || '').trim() || missing}`
   const transcript = turns.slice(-40).map(turn => `${turn.who === 'candidate' ? 'Candidate' : 'Recruiter'}: ${String(turn.text).replace(/\s+/g, ' ')}`).join('\n')
   const stream = await runModel(env, REPLY_MODEL, {
     messages: [
       { role: 'system', content: INSTRUCTIONS },
-      { role: 'user', content: [section('Job', brief.job), section('Recruitment policies', brief.policies), section('Pay', brief.pay), section('Candidate résumé', brief.resume), section('Call so far', transcript)].join('\n\n') },
+      { role: 'user', content: [section('Job details', brief.job, 'Not given. The recruiter must check every question about the job.'), section('Candidate résumé', brief.resume, 'Not given. You know nothing about their skills, projects or past work except what they say below. Do not say that any of it stood out or interested you, and do not guess that it matches the job. Ask them to tell you about it.'), section('Call so far', transcript, 'Nothing said yet.')].join('\n\n') },
     ],
     reasoning_effort: 'low',
     max_tokens: 600,

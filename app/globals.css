@@ -1089,3 +1089,30 @@ a[aria-disabled='true'] {
 }
 
 .pace .app-tabs button { padding: 11px 2px; font-size: 14px; }
+
+.call-alert {
+  border: 1px solid rgb(var(--burgundy) / .3);
+  border-radius: 16px;
+  background: rgb(var(--burgundy) / .08);
+  padding: 13px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.call-brief summary {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  color: rgb(var(--purple));
+  cursor: pointer;
+  font-size: 17px;
+  font-weight: 700;
+  list-style: none;
+}
+
+.call-brief summary::-webkit-details-marker { display: none; }
+.call-brief summary span { flex: 1; }
+.call-brief small { display: block; color: var(--muted-foreground); font-size: 13px; font-weight: 500; }
+.call-brief[open] summary svg:last-child { transform: rotate(180deg); }
+.call-brief > * + * { margin-top: 12px; }

@@ -16,6 +16,7 @@ export default function JoinCall() {
     <main className="studio-shell glass">
       <div className="studio-frame phone-test">
         <header className="studio-header"><div className="brand-lockup"><span className="brand-mark"><Phone size={20} /></span><h1>Your call</h1></div></header>
+        {error && <p className="phone-error call-alert" role="alert">{error}</p>}
         {token === '' && <p className="phone-error" role="alert">This link is incomplete. Ask for a new one.</p>}
         {token && !active && (
           <section className="studio-section">
@@ -37,7 +38,6 @@ export default function JoinCall() {
           </section>
         )}
         <audio ref={speaker} autoPlay playsInline />
-        {error && <p className="phone-error" role="alert">{error}</p>}
       </div>
     </main>
   )

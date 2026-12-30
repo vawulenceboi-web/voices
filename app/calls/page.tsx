@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { Copy, Lock, Mic, MicOff, Phone, PhoneOff, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react'
+import { ChevronDown, Copy, Lock, Mic, MicOff, Phone, PhoneOff, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react'
 import { AppTabs } from '@/components/app-tabs'
 import { PacePicker } from '@/components/pace-picker'
 import { VoicePreview } from '@/components/voice-preview'
@@ -14,11 +14,9 @@ import { useAssistant } from '@/lib/call/use-assistant'
 import { STATE_TEXT, useCall } from '@/lib/call/use-call'
 
 const BRIEF_KEY = 'call-brief'
-const EMPTY: Brief = { job: '', policies: '', pay: '', resume: '' }
+const EMPTY: Brief = { job: '', resume: '' }
 const FIELDS: { key: keyof Brief; label: string; hint: string }[] = [
-  { key: 'job', label: 'Job description', hint: 'Role, skills, location, team' },
-  { key: 'pay', label: 'Pay', hint: 'Salary range, bonus, benefits' },
-  { key: 'policies', label: 'Recruitment policies', hint: 'Visas, notice periods, next steps' },
+  { key: 'job', label: 'Job details', hint: 'Paste the job post. Add pay, location, visas, notice period and interview steps.' },
   { key: 'resume', label: 'Candidate résumé', hint: 'Paste it here. It is not saved on this device.' },
 ]
 const CLONE_TEXT = { off: '', waiting: 'Cloned voice: starts when the candidate joins', warming: 'Cloned voice: getting ready…', ready: 'Cloned voice: ready', failed: 'Cloned voice: not available, use your microphone' }
@@ -54,7 +52,11 @@ export default function HostCall() {
   useEffect(() => {
     setPace(loadPace())
     setPasscode(localStorage.getItem(PASSCODE_KEY) || '')
-    try { setBrief({ ...EMPTY, ...JSON.parse(localStorage.getItem(BRIEF_KEY) || '{}') }) } catch { /* start empty */ }
+    try {
+      // Pay and policies used to have boxes of their own.
+      const { job, pay, policies } = JSON.parse(localStorage.getItem(BRIEF_KEY) || '{}')
+      setBrief({ ...EMPTY, job: [job, pay && `Pay: ${pay}`, policies].filter(Boolean).join('\n') })
+    } catch { /* start empty */ }
     void loadState<SavedVoice[]>(VOICES).then(saved => setVoices(saved || [])).catch(() => undefined)
   }, [])
   useEffect(() => { bottom.current?.scrollIntoView({ block: 'nearest' }) }, [assistant.lines])
@@ -106,6 +108,7 @@ export default function HostCall() {
             </div>
           )}
         </header>
+        {(notice || call.error || assistant.problem) && <p className="phone-error call-alert" role="alert">{notice || call.error || assistant.problem}</p>}
         {!active && <AppTabs current="/calls" />}
 
         {passcode === '' && (
@@ -125,15 +128,6 @@ export default function HostCall() {
               </section>
             )}
             <section className="studio-section">
-              <h2>About the job</h2>
-              <p className="phone-note">Suggestions only use what you put here.</p>
-              {FIELDS.map(({ key, label, hint }) => (
-                <label key={key} className="call-field">{label}
-                  <textarea className="text-editor" rows={3} maxLength={15000} placeholder={hint} value={brief[key]} onChange={event => edit(key, event.target.value)} />
-                </label>
-              ))}
-            </section>
-            <section className="studio-section">
               <h2>Your voice</h2>
               <label className="call-field">Cloned voice
                 <select value={voiceId} onChange={event => { setVoiceId(event.target.value); setAllowed(false) }}>
@@ -152,6 +146,15 @@ export default function HostCall() {
               )}
               <button className="primary-button" type="button" disabled={Boolean(voiceId) && !allowed} onClick={() => void begin()}><Phone size={16} />New call</button>
             </section>
+            <details className="studio-section call-brief">
+              <summary><Sparkles size={18} /><span>Help the suggested replies<small>{brief.job.trim() || brief.resume.trim() ? 'Details added' : 'Optional'}</small></span><ChevronDown size={18} /></summary>
+              <p className="phone-note">The AI answers the candidate&apos;s questions only from what you put here. Without it, it will suggest saying you will check.</p>
+              {FIELDS.map(({ key, label, hint }) => (
+                <label key={key} className="call-field">{label}
+                  <textarea className="text-editor" rows={5} maxLength={15000} placeholder={hint} value={brief[key]} onChange={event => edit(key, event.target.value)} />
+                </label>
+              ))}
+            </details>
           </>
         )}
 
@@ -204,7 +207,6 @@ export default function HostCall() {
           </>
         )}
         <audio ref={call.speaker} autoPlay playsInline />
-        {(notice || call.error || assistant.problem) && <p className="phone-error" role="alert">{notice || call.error || assistant.problem}</p>}
       </div>
     </main>
   )
