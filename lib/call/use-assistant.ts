@@ -1,7 +1,6 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { isApple } from './device'
 import { Ears } from './ears'
 import { Outgoing, SpeechError, type VoiceState } from './outgoing'
 import { suggest, type Brief, type Turn } from './service'
@@ -97,7 +96,7 @@ export function useAssistant() {
   }, [ask, update])
 
   /** Builds the outgoing sound. Must run inside the tap that starts the call. */
-  const open = useCallback(async (microphone: MediaStreamTrack, token: string, brief: Brief, passcode: string, voice?: string) => {
+  const open = useCallback(async (microphone: MediaStreamTrack, token: string, brief: Brief, passcode: string, voice: string | undefined, send: (track?: MediaStreamTrack) => Promise<void>) => {
     const context = new AudioContext()
     // Another app or a locked screen can pause the sound; any return restarts it.
     const wake = () => { if (context.state !== 'running' && context.state !== 'closed') void context.resume().catch(() => undefined) }
@@ -134,7 +133,7 @@ export function useAssistant() {
       }
       return Uint8Array.from(atob(data.audio), character => character.charCodeAt(0)).buffer
     }
-    const outgoing = new Outgoing(context, microphone, make, setVoiceState)
+    const outgoing = new Outgoing(context, send, make, setVoiceState)
     transcript.current = []
     setLines([])
     setIdeas([])
@@ -165,22 +164,23 @@ export function useAssistant() {
       now.warming = setInterval(now.warm, KEEP_WARM_MS)
       setClone('waiting')
     } else setClone('off')
-    // The plain microphone keeps working even if the page's sound mixer is paused.
-    return voice ? outgoing.track : microphone
   }, [listen])
 
   const hear = useCallback((stream: MediaStream) => {
     if (!live.current) return
     live.current.theirs?.close()
-    live.current.theirs = listen('candidate', stream)
-    // Safari can go silent when one call is both played by an audio element and
-    // read for the transcript, so there the mixer plays it.
-    live.current.speaker?.disconnect()
-    if (!isApple()) return false
-    live.current.speaker = live.current.context.createMediaStreamSource(stream)
-    live.current.speaker.connect(live.current.context.destination)
-    return true
+    // A copy, so reading it for the transcript cannot disturb the playing one.
+    live.current.theirs = listen('candidate', new MediaStream(stream.getTracks().map(track => track.clone())))
   }, [listen])
+
+  /** Plays the call through the mixer instead. It has no echo cancelling on iPhones, so only as a spare. */
+  const mix = useCallback((stream?: MediaStream) => {
+    const now = live.current
+    if (!now) return
+    now.speaker?.disconnect()
+    now.speaker = stream && now.context.createMediaStreamSource(stream)
+    now.speaker?.connect(now.context.destination)
+  }, [])
 
   /** The GPU is billed while it is on, so it only runs while someone is there. */
   const connected = useCallback((here: boolean) => {
@@ -235,5 +235,5 @@ export function useAssistant() {
 
   useEffect(() => close, [close])
 
-  return { lines, ideas, thinking, voiceState, clone, problem, open, hear, connected, say, hush, ask, close }
+  return { lines, ideas, thinking, voiceState, clone, problem, open, hear, mix, connected, say, hush, ask, close }
 }

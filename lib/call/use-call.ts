@@ -4,10 +4,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Call, openMicrophone, type CallState } from './connection'
 
 type Hooks = {
-  /** Chooses what the other side hears. Without it, that is the microphone. */
-  outgoing?: (microphone: MediaStreamTrack) => MediaStreamTrack | Promise<MediaStreamTrack>
-  /** Returns true if it plays the sound itself. */
-  onRemote?: (stream: MediaStream) => boolean | void
+  onMicrophone?: (microphone: MediaStreamTrack) => void | Promise<void>
+  onRemote?: (stream: MediaStream) => void
+  /** Plays the call another way, or stops doing so. */
+  mix?: (stream?: MediaStream) => void
   onEnd?: () => void
 }
 
@@ -38,7 +38,8 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     awake.current = null
     microphone.current?.stop()
     microphone.current = null
-    if (speaker.current) speaker.current.srcObject = null
+    if (speaker.current) { speaker.current.srcObject = null; speaker.current.muted = false }
+    playing.current = 'nothing'
     latest.current.onEnd?.()
   }, [])
 
@@ -48,10 +49,9 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     setState('connecting')
     // Starting playback inside the tap lets iPhones play the call later.
     void speaker.current?.play().catch(() => undefined)
-    let track: MediaStreamTrack
     try {
       microphone.current = await openMicrophone()
-      track = await latest.current.outgoing?.(microphone.current) ?? microphone.current
+      await latest.current.onMicrophone?.(microphone.current)
     } catch (cause) {
       stop()
       setState('idle')
@@ -59,17 +59,15 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
       return
     }
     void stayAwake()
-    call.current = new Call(role, token, track, {
+    call.current = new Call(role, token, microphone.current, {
       onState: next => { setState(next); if (next === 'ended') stop() },
       onError: setError,
       playing: () => playing.current === 'element' && speaker.current?.paused ? 'paused' : playing.current,
       onRemote: stream => {
-        if (latest.current.onRemote?.(stream)) {
-          playing.current = 'mixer'
-          return
-        }
+        latest.current.onRemote?.(stream)
+        if (playing.current === 'mixer') latest.current.mix?.(stream)
         if (!speaker.current) return
-        playing.current = 'element'
+        if (playing.current !== 'mixer') playing.current = 'element'
         speaker.current.srcObject = stream
         void speaker.current.play().catch(() => setError('Tap the page once to hear the call.'))
       },
@@ -80,6 +78,24 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     if (!microphone.current) return
     microphone.current.enabled = !microphone.current.enabled
     setMuted(!microphone.current.enabled)
+  }, [])
+
+  /** Sends something other than the microphone until called without a track. */
+  const send = useCallback(async (track?: MediaStreamTrack) => {
+    const next = track ?? microphone.current
+    if (next) await call.current?.setOutgoing(next)
+  }, [])
+
+  /** A spare way to play the call, for phones that stay silent. */
+  const switchSound = useCallback(() => {
+    const stream = speaker.current?.srcObject as MediaStream | null
+    if (!speaker.current || !stream) return
+    const mixer = playing.current !== 'mixer'
+    playing.current = mixer ? 'mixer' : 'element'
+    speaker.current.muted = mixer
+    latest.current.mix?.(mixer ? stream : undefined)
+    if (!mixer) void speaker.current.play().catch(() => undefined)
+    call.current?.logSound()
   }, [])
 
   const end = useCallback(() => call.current?.end(), [])
@@ -93,7 +109,7 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     return () => { document.removeEventListener('click', resume); document.removeEventListener('visibilitychange', back); leave() }
   }, [stayAwake])
 
-  return { state, muted, error, start, end, toggleMute, speaker }
+  return { state, muted, error, start, end, toggleMute, send, switchSound, speaker }
 }
 
 export const STATE_TEXT: Record<CallState | 'idle', string> = {

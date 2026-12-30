@@ -1,9 +1,9 @@
-import { isPhone, sameDevice } from './device'
+import { isPhone, sameDevice, sameNetwork } from './device'
 import { SERVER } from './service'
 
 // One side of a call. The host always makes the offer, so both sides never
 // negotiate at once. Outgoing sound is a replaceable track: the microphone now,
-// the cloned voice later. Incoming sound is only ever handed to the page.
+// the cloned voice while it speaks. Incoming sound is only ever handed to the page.
 export type CallState = 'connecting' | 'waiting' | 'live' | 'reconnecting' | 'ended'
 
 type Events = {
@@ -30,7 +30,10 @@ const LOST_AFTER_MS = 4000
 const RETRY_MS = 8000
 const SLOW_MS = 20_000
 const SOUND_CHECK_MS = 6000
+const SENDING_MS = 2000
+const UNHEARD_TEXT = 'The other person is not getting your sound. End the call, reload this page and start again.'
 const SAME_TEXT = 'Both sides of this call are on the same phone. A phone only runs one of them at a time, so open the link on a second phone or a computer.'
+const NEAR_TEXT = 'Both devices are on the same Wi-Fi. If they are in the same room, you will hear an echo that repeats. Use headphones, or move one to another room.'
 const SLOW_TEXT = 'Still trying to connect. Both people must keep the call open on screen, each on their own phone or computer.'
 
 export class Call {
@@ -47,6 +50,7 @@ export class Call {
   /** Whether the server says the other side has the call open. */
   private here = false
   private greeting = 0
+  private repairs = 0
   private timers = new Set<ReturnType<typeof setTimeout>>()
   private heartbeat?: ReturnType<typeof setInterval>
   // Signals are handled strictly in order; each one may await.
@@ -72,6 +76,32 @@ export class Call {
   async setOutgoing(track: MediaStreamTrack) {
     this.track = track
     await this.peer?.getSenders()[0]?.replaceTrack(track)
+  }
+
+  logSound() { if (this.peer) void this.report(this.peer) }
+
+  /** Notices when nothing leaves this device, which iPhones can do without any error, and repairs it. */
+  private checkSending(peer: RTCPeerConnection, before = -1, still = 0) {
+    this.later(async () => {
+      if (peer !== this.peer) return
+      let packets = 0
+      ;(await peer.getStats().catch(() => new Map()) as RTCStatsReport).forEach(stat => { if (stat.type === 'outbound-rtp') packets = stat.packetsSent })
+      if (peer !== this.peer) return
+      const stuck = this.connected && this.track.enabled && packets === before
+      if (!stuck) {
+        if (still > 1 && packets > before) this.events.onError('')
+        return this.checkSending(peer, packets)
+      }
+      if (still === 0) {
+        void this.report(peer)
+        const sender = peer.getSenders()[0]
+        await sender?.replaceTrack(null).then(() => sender.replaceTrack(this.track)).catch(() => undefined)
+      } else if (still === 2 && this.repairs++ < 2) {
+        // A fresh connection often restarts the sound.
+        return this.recover()
+      } else if (still === 3) this.events.onError(UNHEARD_TEXT)
+      this.checkSending(peer, packets, still + 1)
+    }, SENDING_MS)
   }
 
   stats() { return this.peer?.getStats() }
@@ -214,8 +244,9 @@ export class Call {
         this.wasLive = true
         clearTimeout(this.slow)
         this.slow = undefined
-        this.events.onError(this.onOnePhone() ? SAME_TEXT : '')
+        this.events.onError(this.onOnePhone() ? SAME_TEXT : sameNetwork(this.peer?.localDescription?.sdp, this.peer?.remoteDescription?.sdp) ? NEAR_TEXT : '')
         this.later(() => { if (peer === this.peer) void this.report(peer) }, SOUND_CHECK_MS)
+        this.checkSending(peer)
         this.events.onState('live')
       } else if (peer.connectionState === 'disconnected' || peer.connectionState === 'failed') {
         this.events.onState(this.wasLive ? 'reconnecting' : 'connecting')
@@ -237,14 +268,16 @@ export class Call {
     let packets = 0
     let heard = 0
     let sent = 0
+    let out = 0
     ;(await peer.getStats().catch(() => new Map()) as RTCStatsReport).forEach(stat => {
       if (stat.type === 'inbound-rtp') { packets = stat.packetsReceived; heard = stat.totalAudioEnergy }
+      if (stat.type === 'outbound-rtp') out = stat.packetsSent
       if (stat.type === 'media-source') sent = stat.totalAudioEnergy
     })
     this.send({
       type: 'report', state, mine: kinds(localDescription?.sdp), theirs: kinds(remoteDescription?.sdp),
       same: sameDevice(localDescription?.sdp, remoteDescription?.sdp), hidden: document.hidden,
-      packets, heard: Number(heard || 0).toFixed(5), sent: Number(sent || 0).toFixed(5), playing: this.events.playing?.(),
+      packets, out, near: sameNetwork(localDescription?.sdp, remoteDescription?.sdp), track: `${this.track.readyState}${this.track.muted ? ' muted' : ''}${this.track.enabled ? '' : ' off'}`, heard: Number(heard || 0).toFixed(5), sent: Number(sent || 0).toFixed(5), playing: this.events.playing?.(),
     })
   }
 

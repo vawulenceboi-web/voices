@@ -39,8 +39,9 @@ export default function HostCall() {
   const assistant = useAssistant()
   const begun = useRef({ token: '', voice: undefined as string | undefined })
   const call = useCall('host', {
-    outgoing: microphone => assistant.open(microphone, begun.current.token, brief, passcode || '', begun.current.voice),
+    onMicrophone: microphone => assistant.open(microphone, begun.current.token, brief, passcode || '', begun.current.voice, call.send),
     onRemote: assistant.hear,
+    mix: assistant.mix,
     onEnd: assistant.close,
   })
   const chosen = voices.find(voice => voice.id === voiceId)
@@ -182,6 +183,7 @@ export default function HostCall() {
                   ))}
                   <div ref={bottom} />
                 </div>
+                {call.state === 'live' && <button className="secondary-button" type="button" onClick={call.switchSound}><Volume2 size={16} />Can&apos;t hear them? Switch sound</button>}
               </section>
               <section className="studio-section call-ideas" aria-label="Suggested replies">
                 <div className="phone-row">

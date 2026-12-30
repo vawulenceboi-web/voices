@@ -29,7 +29,7 @@ Rules:
 
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
 
-const REPORTED = ['state', 'mine', 'theirs', 'same', 'hidden', 'packets', 'heard', 'sent', 'playing']
+const REPORTED = ['state', 'mine', 'theirs', 'same', 'hidden', 'packets', 'heard', 'sent', 'playing', 'out', 'near', 'track']
 const INVITE_HOURS = 24
 const toUrl = data => btoa(String.fromCharCode(...data)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 

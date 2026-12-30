@@ -20,22 +20,18 @@ const inTime = <T,>(work: Promise<T>, ms: number) => {
 }
 
 /**
- * Everything the candidate hears: the microphone, or typed text in the cloned
- * voice (Chatterbox is text to speech). The candidate's own sound never enters
+ * Typed text in the cloned voice (Chatterbox is text to speech). It takes the
+ * microphone's place only while it speaks: iPhones can fall silent when a live
+ * microphone is sent through Web Audio. The candidate's own sound never enters
  * this graph. Live voice conversion would be another source feeding "out".
  */
 export class Outgoing {
   private out: MediaStreamAudioDestinationNode
-  private microphone: GainNode
   private monitor: GainNode
   private current?: { cancel: AbortController; gain: GainNode; sources: AudioBufferSourceNode[] }
-  readonly track: MediaStreamTrack
 
-  constructor(private context: AudioContext, microphone: MediaStreamTrack, private make: Make, private onState: (state: VoiceState) => void) {
+  constructor(private context: AudioContext, private send: (track?: MediaStreamTrack) => Promise<void>, private make: Make, private onState: (state: VoiceState) => void) {
     this.out = context.createMediaStreamDestination()
-    this.track = this.out.stream.getAudioTracks()[0]
-    this.microphone = context.createGain()
-    context.createMediaStreamSource(new MediaStream([microphone])).connect(this.microphone).connect(this.out)
     // Lets the recruiter hear the clone too, quietly.
     this.monitor = context.createGain()
     this.monitor.gain.value = 0.4
@@ -70,14 +66,15 @@ export class Outgoing {
         const audio = await inTime(waiting[index], index ? playing + NEXT_PIECE_MS : FIRST_PIECE_MS)
         if (signal.aborted) break
         if (index + 2 < parts.length) waiting.push(request(index + 2))
+        if (index === 0) {
+          await this.send(this.out.stream.getAudioTracks()[0])
+          if (signal.aborted) break
+          this.onState('speaking')
+        }
         const source = this.context.createBufferSource()
         source.buffer = audio
         source.connect(run.gain)
-        const at = Math.max(this.context.currentTime + 0.02, next)
-        if (index === 0) {
-          this.microphone.gain.setTargetAtTime(0, this.context.currentTime, 0.02)
-          this.onState('speaking')
-        }
+        const at = Math.max(this.context.currentTime + 0.08, next)
         source.start(at)
         next = at + audio.duration
         run.sources.push(source)
@@ -127,8 +124,11 @@ export class Outgoing {
 
   private finish(run: NonNullable<typeof this.current>) {
     this.current = undefined
-    setTimeout(() => run.gain.disconnect(), 200)
-    this.microphone.gain.setTargetAtTime(1, this.context.currentTime, 0.02)
+    setTimeout(() => {
+      run.gain.disconnect()
+      // A new reply may already be speaking.
+      if (!this.current?.sources.length) void this.send()
+    }, 200)
     this.onState('idle')
   }
 }
