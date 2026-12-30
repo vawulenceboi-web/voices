@@ -3,16 +3,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { Copy, Lock, Mic, MicOff, Phone, PhoneOff, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react'
 import { AppTabs } from '@/components/app-tabs'
+import { VoicePreview } from '@/components/voice-preview'
+import { PASSCODE_KEY, type SavedVoice, toBase64, VOICES } from '@/lib/clip-client'
 import { toWav } from '@/lib/phone-voice'
 import { loadState } from '@/lib/phone-store'
 import { startCall, type Brief } from '@/lib/call/service'
 import { useAssistant } from '@/lib/call/use-assistant'
 import { STATE_TEXT, useCall } from '@/lib/call/use-call'
 
-type SavedVoice = { id: string; name: string; audio: Float32Array }
-
-// Shared with the clips app, so one passcode opens both.
-const PASSCODE_KEY = 'clips-passcode'
 const BRIEF_KEY = 'call-brief'
 const EMPTY: Brief = { job: '', policies: '', pay: '', resume: '' }
 const FIELDS: { key: keyof Brief; label: string; hint: string }[] = [
@@ -22,13 +20,6 @@ const FIELDS: { key: keyof Brief; label: string; hint: string }[] = [
   { key: 'resume', label: 'Candidate résumé', hint: 'Paste it here. It is not saved on this device.' },
 ]
 const CLONE_TEXT = { off: '', waiting: 'Cloned voice: starts when the candidate joins', warming: 'Cloned voice: getting ready…', ready: 'Cloned voice: ready', failed: 'Cloned voice: not available, use your microphone' }
-
-const toBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
-  const reader = new FileReader()
-  reader.onload = () => resolve(String(reader.result).split(',')[1])
-  reader.onerror = () => reject(reader.error)
-  reader.readAsDataURL(blob)
-})
 
 /** The recruiter's private dashboard. Nothing here is spoken unless they choose it. */
 export default function HostCall() {
@@ -49,6 +40,7 @@ export default function HostCall() {
     onRemote: assistant.hear,
     onEnd: assistant.close,
   })
+  const chosen = voices.find(voice => voice.id === voiceId)
   const active = call.state !== 'idle' && call.state !== 'ended'
   const speaking = assistant.voiceState !== 'idle'
   const { connected } = assistant
@@ -59,7 +51,7 @@ export default function HostCall() {
   useEffect(() => {
     setPasscode(localStorage.getItem(PASSCODE_KEY) || '')
     try { setBrief({ ...EMPTY, ...JSON.parse(localStorage.getItem(BRIEF_KEY) || '{}') }) } catch { /* start empty */ }
-    void loadState<SavedVoice[]>('clip-voices').then(saved => setVoices(saved || [])).catch(() => undefined)
+    void loadState<SavedVoice[]>(VOICES).then(saved => setVoices(saved || [])).catch(() => undefined)
   }, [])
   useEffect(() => { bottom.current?.scrollIntoView({ block: 'nearest' }) }, [assistant.lines])
 
@@ -72,7 +64,6 @@ export default function HostCall() {
 
   const begin = async () => {
     setNotice('')
-    const voice = voices.find(item => item.id === voiceId)
     const response = await startCall(passcode || '').catch(() => undefined)
     const data = await response?.json().catch(() => undefined)
     if (response?.status === 401) {
@@ -80,7 +71,7 @@ export default function HostCall() {
       setPasscode('')
     }
     if (!response?.ok) return setNotice(data?.detail || 'Could not start a call. Try again.')
-    begun.current = { token: data.host, voice: voice && await toBase64(toWav(voice.audio)) }
+    begun.current = { token: data.host, voice: chosen && await toBase64(toWav(chosen.audio)) }
     setInvite(`${location.origin}/call#${data.guest}`)
     await call.start(data.host)
   }
@@ -147,8 +138,9 @@ export default function HostCall() {
                 </select>
               </label>
               {!voices.length && <p className="phone-note">Add a voice in My Voice to use it here.</p>}
-              {voiceId && (
+              {chosen && (
                 <>
+                  <VoicePreview key={chosen.id} voice={chosen} passcode={passcode} onError={setNotice} wide />
                   <p className="phone-note">You talk with your microphone as usual, and can have typed replies spoken in this voice. The GPU is billed from when the candidate joins until about 3 minutes after the call.</p>
                   <label className="phone-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />This is my voice, or I have permission to use it on calls</label>
                 </>

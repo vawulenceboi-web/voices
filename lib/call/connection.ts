@@ -1,3 +1,4 @@
+import { isPhone, sameDevice } from './device'
 import { SERVER } from './service'
 
 // One side of a call. The host always makes the offer, so both sides never
@@ -9,6 +10,8 @@ type Events = {
   onState: (state: CallState) => void
   onRemote: (stream: MediaStream) => void
   onError: (message: string) => void
+  /** How the page is playing the call, for the logs. */
+  playing?: () => string
 }
 type Signal = {
   type: string
@@ -20,13 +23,14 @@ type Signal = {
   sdp?: string
   candidate?: RTCIceCandidateInit
   state?: string
-  mine?: string
-  theirs?: string
+  [detail: string]: unknown
 }
 
 const LOST_AFTER_MS = 4000
 const RETRY_MS = 8000
 const SLOW_MS = 20_000
+const SOUND_CHECK_MS = 6000
+const SAME_TEXT = 'Both sides of this call are on the same phone. A phone only runs one of them at a time, so open the link on a second phone or a computer.'
 const SLOW_TEXT = 'Still trying to connect. Both people must keep the call open on screen, each on their own phone or computer.'
 
 export class Call {
@@ -185,7 +189,7 @@ export class Call {
     if (this.slow || this.connected) return
     this.slow = setTimeout(() => {
       this.slow = undefined
-      if (!this.ended && this.here && !this.connected) this.events.onError(SLOW_TEXT)
+      if (!this.ended && this.here && !this.connected) this.events.onError(this.onOnePhone() ? SAME_TEXT : SLOW_TEXT)
     }, SLOW_MS)
     this.timers.add(this.slow)
   }
@@ -210,20 +214,38 @@ export class Call {
         this.wasLive = true
         clearTimeout(this.slow)
         this.slow = undefined
-        this.events.onError('')
+        this.events.onError(this.onOnePhone() ? SAME_TEXT : '')
+        this.later(() => { if (peer === this.peer) void this.report(peer) }, SOUND_CHECK_MS)
         this.events.onState('live')
       } else if (peer.connectionState === 'disconnected' || peer.connectionState === 'failed') {
         this.events.onState(this.wasLive ? 'reconnecting' : 'connecting')
-        this.report(peer)
+        void this.report(peer)
         this.later(() => { if (peer === this.peer && !this.connected) void this.recover() }, LOST_AFTER_MS)
       }
     }
   }
 
-  /** Says what kind of route failed, never the addresses, so logs can explain it. */
-  private report(peer: RTCPeerConnection) {
+  private onOnePhone() {
+    // Descriptions gain the addresses as they are found.
+    return isPhone() && sameDevice(this.peer?.localDescription?.sdp, this.peer?.remoteDescription?.sdp)
+  }
+
+  /** Lets the logs explain a silent or lost call. Never holds addresses or speech. */
+  private async report(peer: RTCPeerConnection) {
     const kinds = (sdp?: string) => [...new Set([...(sdp || '').matchAll(/ typ (\w+)/g)].map(match => match[1]))].join('+') || 'none'
-    this.send({ type: 'report', state: peer.connectionState, mine: kinds(peer.localDescription?.sdp), theirs: kinds(peer.remoteDescription?.sdp) })
+    const { connectionState: state, localDescription, remoteDescription } = peer
+    let packets = 0
+    let heard = 0
+    let sent = 0
+    ;(await peer.getStats().catch(() => new Map()) as RTCStatsReport).forEach(stat => {
+      if (stat.type === 'inbound-rtp') { packets = stat.packetsReceived; heard = stat.totalAudioEnergy }
+      if (stat.type === 'media-source') sent = stat.totalAudioEnergy
+    })
+    this.send({
+      type: 'report', state, mine: kinds(localDescription?.sdp), theirs: kinds(remoteDescription?.sdp),
+      same: sameDevice(localDescription?.sdp, remoteDescription?.sdp), hidden: document.hidden,
+      packets, heard: Number(heard || 0).toFixed(5), sent: Number(sent || 0).toFixed(5), playing: this.events.playing?.(),
+    })
   }
 
   private recover() {

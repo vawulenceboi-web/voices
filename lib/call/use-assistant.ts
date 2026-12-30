@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { isApple } from './device'
 import { Ears } from './ears'
 import { Outgoing, type VoiceState } from './outgoing'
 import { suggest, type Brief, type Turn } from './service'
@@ -36,6 +37,7 @@ export function useAssistant() {
     closing: AbortController
     mine?: Ears
     theirs?: Ears
+    speaker?: MediaStreamAudioSourceNode
     warm?: () => void
     warming?: ReturnType<typeof setInterval>
     connected?: boolean
@@ -95,9 +97,19 @@ export function useAssistant() {
   /** Builds the outgoing sound. Must run inside the tap that starts the call. */
   const open = useCallback(async (microphone: MediaStreamTrack, token: string, brief: Brief, passcode: string, voice?: string) => {
     const context = new AudioContext()
-    void context.resume()
+    // Another app or a locked screen can pause the sound; any return restarts it.
+    const wake = () => { if (context.state !== 'running' && context.state !== 'closed') void context.resume().catch(() => undefined) }
+    wake()
+    context.addEventListener('statechange', wake)
+    document.addEventListener('visibilitychange', wake)
+    document.addEventListener('click', wake)
     await context.audioWorklet.addModule('/call-audio/listener.js')
     const closing = new AbortController()
+    closing.signal.addEventListener('abort', () => {
+      context.removeEventListener('statechange', wake)
+      document.removeEventListener('visibilitychange', wake)
+      document.removeEventListener('click', wake)
+    })
     const headers = { 'x-passcode': passcode, 'Content-Type': 'application/json' }
     const make = async (text: string, signal: AbortSignal) => {
       const ask = async (path: string, init: RequestInit) => {
@@ -135,13 +147,21 @@ export function useAssistant() {
       now.warming = setInterval(now.warm, KEEP_WARM_MS)
       setClone('waiting')
     } else setClone('off')
-    return outgoing.track
+    // The plain microphone keeps working even if the page's sound mixer is paused.
+    return voice ? outgoing.track : microphone
   }, [listen])
 
   const hear = useCallback((stream: MediaStream) => {
     if (!live.current) return
     live.current.theirs?.close()
     live.current.theirs = listen('candidate', stream)
+    // Safari can go silent when one call is both played by an audio element and
+    // read for the transcript, so there the mixer plays it.
+    live.current.speaker?.disconnect()
+    if (!isApple()) return false
+    live.current.speaker = live.current.context.createMediaStreamSource(stream)
+    live.current.speaker.connect(live.current.context.destination)
+    return true
   }, [listen])
 
   /** The GPU is billed while it is on, so it only runs while someone is there. */
@@ -188,6 +208,7 @@ export function useAssistant() {
     clearInterval(now.warming)
     now.mine?.close()
     now.theirs?.close()
+    now.speaker?.disconnect()
     void now.context.close()
     setClone('off')
     setThinking(false)

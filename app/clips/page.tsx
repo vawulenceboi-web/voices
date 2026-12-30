@@ -3,46 +3,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download, Loader2, Lock, Mic2, Plus, Trash2, Volume2 } from 'lucide-react'
 import { AppTabs } from '@/components/app-tabs'
-import { extractReference, SAMPLE_RATE, toWav } from '@/lib/phone-voice'
-import { loadState, saveState } from '@/lib/phone-store'
-
-type SavedVoice = { id: string; name: string; audio: Float32Array }
+import { VoicePreview } from '@/components/voice-preview'
+import { call, decodeClip, PASSCODE_KEY, previewKey, RequestError, type SavedVoice, toBase64, VOICES, wait } from '@/lib/clip-client'
+import { extractReference, toWav } from '@/lib/phone-voice'
+import { clearState, loadState, saveState } from '@/lib/phone-store'
 
 const MAX_TEXT = 3000
-const PASSCODE_KEY = 'clips-passcode'
 const JOB_KEY = 'clips-job'
-const VOICES = 'clip-voices'
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
-
-const toBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
-  const reader = new FileReader()
-  reader.onload = () => resolve(String(reader.result).split(',')[1])
-  reader.onerror = () => reject(reader.error)
-  reader.readAsDataURL(blob)
-})
-
-/** WAV opens in every app the clip might be shared to. */
-async function decodeClip(base64: string) {
-  const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0))
-  const audio = await new OfflineAudioContext(1, 1, SAMPLE_RATE).decodeAudioData(bytes.buffer)
-  return toWav(audio.getChannelData(0))
-}
-
-class RequestError extends Error {
-  constructor(public status: number, message: string) { super(message) }
-}
-
-async function call(path: string, passcode: string, body?: unknown) {
-  const response = await fetch(path, {
-    method: body ? 'POST' : 'GET',
-    headers: { 'x-passcode': passcode, 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-    cache: 'no-store',
-  })
-  const data = await response.json().catch(() => ({}))
-  if (!response.ok) throw new RequestError(response.status, data.detail || 'Something went wrong. Try again.')
-  return data
-}
 
 export default function Clips() {
   const [loaded, setLoaded] = useState(false)
@@ -149,6 +116,7 @@ export default function Clips() {
     if (!confirm(`Delete "${voice.name}" from this phone?`)) return
     const next = voices.filter(item => item.id !== voice.id)
     await saveState(VOICES, next)
+    await clearState(previewKey(voice.id))
     setVoices(next)
     if (selected === voice.id) setSelected(next[0]?.id || '')
   }
@@ -203,10 +171,11 @@ export default function Clips() {
                 <label key={voice.id} className="phone-row clip-voice">
                   <input type="radio" name="voice" checked={voice.id === selected} disabled={Boolean(busy)} onChange={() => setSelected(voice.id)} />
                   <input className="clip-name" aria-label="Voice name" value={voice.name} onChange={event => void rename(voice.id, event.target.value)} />
+                  <VoicePreview voice={voice} passcode={passcode} onError={setError} />
                   <button className="danger-button" type="button" aria-label={`Delete ${voice.name}`} disabled={Boolean(busy)} onClick={() => void remove(voice)}><Trash2 size={15} /></button>
                 </label>
               ))}
-              <p className="phone-note">Add a video or recording with 10 seconds of one person talking and no music. Use your own voice, or one you have permission to copy.</p>
+              <p className="phone-note">Add a video or recording with 10 seconds of one person talking and no music. Use your own voice, or one you have permission to copy.{voices.length > 0 && ' Tap ▶\uFE0E to hear a voice. The first time uses a little credit; after that it is free.'}</p>
               <input ref={fileInput} className="sr-only" type="file" accept="video/*,audio/*,.mkv" aria-label="Video or recording" onChange={event => { void add(event.target.files?.[0]); event.target.value = '' }} />
               <button className="secondary-button" type="button" disabled={Boolean(busy)} onClick={() => fileInput.current?.click()}><Plus size={16} />Add a voice</button>
             </section>

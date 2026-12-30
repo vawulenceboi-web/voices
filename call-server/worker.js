@@ -26,6 +26,7 @@ Rules:
 
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
 
+const REPORTED = ['state', 'mine', 'theirs', 'same', 'hidden', 'packets', 'heard', 'sent', 'playing']
 const INVITE_HOURS = 24
 const toUrl = data => btoa(String.fromCharCode(...data)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 
@@ -191,8 +192,9 @@ export class Room extends DurableObject {
     try { signal = JSON.parse(message) } catch { return }
     const { type } = signal ?? {}
     if (type === 'report') {
-      const word = value => String(value).replace(/[^a-z+]/g, '').slice(0, 40)
-      console.log(JSON.stringify({ event: 'connection problem', role: this.ctx.getTags(socket)[0], state: word(signal.state), mine: word(signal.mine), theirs: word(signal.theirs) }))
+      const word = value => String(value).replace(/[^a-z0-9+.-]/g, '').slice(0, 40)
+      const details = REPORTED.map(name => [name, word(signal[name])])
+      console.log(JSON.stringify({ event: 'call report', role: this.ctx.getTags(socket)[0], ...Object.fromEntries(details) }))
     }
     if (RELAYED.includes(type)) this.tell(this.ctx.getTags(socket)[0], message)
   }

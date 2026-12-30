@@ -274,6 +274,10 @@ live transcript, private reply suggestions, and typed replies in a cloned voice.
   is sent to the Worker, which runs Whisper, then `gpt-oss-120b` for three replies.
   Both run on Cloudflare Workers AI, so there are no extra keys.
 - Suggestions are never spoken by themselves. The recruiter taps, edits or ignores.
+- On iPhones the recruiter's page plays the call through Web Audio, because Safari
+  can go silent when an audio element and the transcript read the same sound.
+- The Worker logs a `call report` for each side (route, packets, sound level, how it
+  is played). It holds no addresses or speech.
 - Typed replies are split into pieces so the first can play while the rest are made
   by Chatterbox. It stops when the candidate talks over it. Chatterbox is text to
   speech; live voice conversion would need another model feeding `Outgoing`.

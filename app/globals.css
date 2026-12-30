@@ -1072,3 +1072,8 @@ a[aria-disabled='true'] {
   outline: 3px solid rgb(var(--purple) / .5);
   outline-offset: 2px;
 }
+
+.phone-test .clip-voice audio,
+.phone-test audio:not([controls]) { display: none; }
+
+.glass .preview-small { width: 46px; padding: 0; }
