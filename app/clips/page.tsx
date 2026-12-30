@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Download, Loader2, Lock, Mic2, Plus, Trash2, Volume2 } from 'lucide-react'
 import { AppTabs } from '@/components/app-tabs'
 import { VoicePreview } from '@/components/voice-preview'
-import { call, decodeClip, PASSCODE_KEY, previewKey, RequestError, type SavedVoice, toBase64, VOICES, wait } from '@/lib/clip-client'
+import { call, decodeClip, PASSCODE_KEY, previewJobKey, previewKey, RequestError, type SavedVoice, toBase64, VOICES, wait } from '@/lib/clip-client'
 import { extractReference, toWav } from '@/lib/phone-voice'
 import { clearState, loadState, saveState } from '@/lib/phone-store'
 
@@ -20,6 +20,7 @@ export default function Clips() {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
+  const [note, setNote] = useState('')
   const [result, setResult] = useState<{ url: string; file: File } | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const booted = useRef(false)
@@ -117,6 +118,7 @@ export default function Clips() {
     const next = voices.filter(item => item.id !== voice.id)
     await saveState(VOICES, next)
     await clearState(previewKey(voice.id))
+    localStorage.removeItem(previewJobKey(voice.id))
     setVoices(next)
     if (selected === voice.id) setSelected(next[0]?.id || '')
   }
@@ -171,10 +173,11 @@ export default function Clips() {
                 <label key={voice.id} className="phone-row clip-voice">
                   <input type="radio" name="voice" checked={voice.id === selected} disabled={Boolean(busy)} onChange={() => setSelected(voice.id)} />
                   <input className="clip-name" aria-label="Voice name" value={voice.name} onChange={event => void rename(voice.id, event.target.value)} />
-                  <VoicePreview voice={voice} passcode={passcode} onError={setError} />
+                  <VoicePreview voice={voice} passcode={passcode} onError={setError} onNote={setNote} />
                   <button className="danger-button" type="button" aria-label={`Delete ${voice.name}`} disabled={Boolean(busy)} onClick={() => void remove(voice)}><Trash2 size={15} /></button>
                 </label>
               ))}
+              {note && <p className="phone-note" aria-live="polite">{note}</p>}
               <p className="phone-note">Add a video or recording with 10 seconds of one person talking and no music. Use your own voice, or one you have permission to copy.{voices.length > 0 && ' Tap ▶\uFE0E to hear a voice. The first time uses a little credit; after that it is free.'}</p>
               <input ref={fileInput} className="sr-only" type="file" accept="video/*,audio/*,.mkv" aria-label="Video or recording" onChange={event => { void add(event.target.files?.[0]); event.target.value = '' }} />
               <button className="secondary-button" type="button" disabled={Boolean(busy)} onClick={() => fileInput.current?.click()}><Plus size={16} />Add a voice</button>

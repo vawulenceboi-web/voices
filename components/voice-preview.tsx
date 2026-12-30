@@ -2,14 +2,17 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Loader2, Play, Square } from 'lucide-react'
-import { call, decodeClip, previewKey, RequestError, type SavedVoice, toBase64, wait } from '@/lib/clip-client'
+import { call, decodeClip, previewJobKey, previewKey, RequestError, type SavedVoice, toBase64, wait } from '@/lib/clip-client'
 import { loadState, saveState } from '@/lib/phone-store'
 import { toWav } from '@/lib/phone-voice'
 
 const SAMPLE = 'Hi, thanks for joining me today. This is how I sound when I read your text out loud.'
 
+const SLOW_MS = 25_000
+const SLOW_NOTE = 'Waiting for a free GPU. Waiting costs nothing. You can leave and tap preview again later.'
+
 /** Plays a short sample of a cloned voice. It is made once, then kept on this device. */
-export function VoicePreview({ voice, passcode, onError, wide = false }: { voice: SavedVoice; passcode: string; onError: (message: string) => void; wide?: boolean }) {
+export function VoicePreview({ voice, passcode, onError, onNote, wide = false }: { voice: SavedVoice; passcode: string; onError: (message: string) => void; onNote: (message: string) => void; wide?: boolean }) {
   const [state, setState] = useState<'idle' | 'making' | 'playing'>('idle')
   const player = useRef<HTMLAudioElement>(null)
   const url = useRef('')
@@ -21,17 +24,37 @@ export function VoicePreview({ voice, passcode, onError, wide = false }: { voice
   }, [])
 
   const make = async () => {
-    const { id } = await call('/api/clips', passcode, { text: SAMPLE, voice: await toBase64(toWav(voice.audio)) })
+    const jobKey = previewJobKey(voice.id)
+    const start = async () => {
+      const { id } = await call('/api/clips', passcode, { text: SAMPLE, voice: await toBase64(toWav(voice.audio)) })
+      localStorage.setItem(jobKey, id)
+      return id as string
+    }
+    const left = localStorage.getItem(jobKey)
+    let id = left || await start()
+    const began = Date.now()
     for (let failures = 0; ;) {
+      if (!open.current) throw new Error('Left the page.')
       await wait(1500)
       try {
         const data = await call(`/api/clips/${id}`, passcode)
         failures = 0
-        if (data.state === 'done') return decodeClip(data.audio)
+        if (data.state === 'done') {
+          const sample = await decodeClip(data.audio)
+          await saveState(previewKey(voice.id), sample)
+          localStorage.removeItem(jobKey)
+          return sample
+        }
+        if (open.current) onNote(data.state === 'speaking' ? 'Making your preview…' : Date.now() - began < SLOW_MS ? 'Starting the voice engine…' : SLOW_NOTE)
         if (data.state === 'failed') throw new RequestError(500, data.detail)
       } catch (error) {
         // Phones drop connections when switching apps, so give it a few tries.
         const status = error instanceof RequestError ? error.status : 0
+        if (status === 404 && id === left) {
+          id = await start()
+          continue
+        }
+        if (status === 404 || status === 500) localStorage.removeItem(jobKey)
         if ((status && status !== 502) || ++failures > 5) throw error
       }
     }
@@ -49,16 +72,15 @@ export function VoicePreview({ voice, passcode, onError, wide = false }: { voice
       setState('making')
       try {
         let sample = await loadState<Blob>(previewKey(voice.id))
-        if (!sample) {
-          sample = await make()
-          await saveState(previewKey(voice.id), sample)
-        }
+        if (!sample) sample = await make()
         if (!open.current) return
         url.current = URL.createObjectURL(sample)
       } catch (error) {
         if (!open.current) return
         setState('idle')
         return onError(error instanceof Error ? error.message : String(error))
+      } finally {
+        if (open.current) onNote('')
       }
     }
     audio.src = url.current
