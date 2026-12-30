@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download, Loader2, Lock, Mic2, Plus, Trash2, Volume2 } from 'lucide-react'
 import { AppTabs } from '@/components/app-tabs'
+import { PacePicker } from '@/components/pace-picker'
 import { VoicePreview } from '@/components/voice-preview'
 import { call, decodeClip, PASSCODE_KEY, RequestError, type SavedVoice, toBase64, VOICES, wait } from '@/lib/clip-client'
-import { extractReference, toWav } from '@/lib/phone-voice'
+import { changePace, loadPace } from '@/lib/pace'
+import { extractReference, SAMPLE_RATE, toWav } from '@/lib/phone-voice'
 import { clearState, loadState, saveState } from '@/lib/phone-store'
 
 const MAX_TEXT = 3000
@@ -21,6 +23,8 @@ export default function Clips() {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [result, setResult] = useState<{ url: string; file: File } | null>(null)
+  const [clip, setClip] = useState<Float32Array | null>(null)
+  const [pace, setPace] = useState(1)
   const fileInput = useRef<HTMLInputElement>(null)
   const booted = useRef(false)
 
@@ -30,6 +34,7 @@ export default function Clips() {
     void (async () => {
       const saved = localStorage.getItem(PASSCODE_KEY) || ''
       setPasscode(saved)
+      setPace(loadPace())
       try {
         let list = await loadState<SavedVoice[]>(VOICES)
         if (!list) {
@@ -50,6 +55,16 @@ export default function Clips() {
       if (saved && job) await run('Finding your last clip…', () => collect(job, saved))
     })()
   }, [])
+
+  // Speed is applied here, so changing it never makes or pays for the clip again.
+  useEffect(() => {
+    if (!clip) return
+    // WAV opens in every app the clip might be shared to.
+    const file = new File([toWav(changePace(clip, SAMPLE_RATE, pace))], 'my-voice.wav', { type: 'audio/wav' })
+    const url = URL.createObjectURL(file)
+    setResult({ url, file })
+    return () => URL.revokeObjectURL(url)
+  }, [clip, pace])
 
   async function run(label: string, action: () => Promise<void>) {
     setBusy(label)
@@ -82,9 +97,7 @@ export default function Clips() {
         continue
       }
       if (data.state === 'done') {
-        const wav = await decodeClip(data.audio)
-        const file = new File([wav], 'my-voice.wav', { type: 'audio/wav' })
-        setResult(old => { if (old) URL.revokeObjectURL(old.url); return { url: URL.createObjectURL(file), file } })
+        setClip(await decodeClip(data.audio))
         localStorage.removeItem(JOB_KEY)
         return
       }
@@ -189,6 +202,7 @@ export default function Clips() {
               <button className="primary-button purple" type="button" disabled={!current || !text.trim() || Boolean(busy)} onClick={speak}>
                 {busy ? <Loader2 className="spin" size={16} /> : <Volume2 size={16} />}{busy || 'Speak'}
               </button>
+              <PacePicker pace={pace} onChange={setPace} />
               {result && <><audio controls src={result.url} /><button className="secondary-button" type="button" onClick={share}><Download size={15} />Save or share</button></>}
             </section>
           </>

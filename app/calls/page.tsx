@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { Copy, Lock, Mic, MicOff, Phone, PhoneOff, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react'
 import { AppTabs } from '@/components/app-tabs'
+import { PacePicker } from '@/components/pace-picker'
 import { VoicePreview } from '@/components/voice-preview'
 import { PASSCODE_KEY, type SavedVoice, toBase64, VOICES } from '@/lib/clip-client'
+import { loadPace } from '@/lib/pace'
 import { toWav } from '@/lib/phone-voice'
 import { loadState } from '@/lib/phone-store'
 import { startCall, type Brief } from '@/lib/call/service'
@@ -32,6 +34,7 @@ export default function HostCall() {
   const [invite, setInvite] = useState('')
   const [reply, setReply] = useState('')
   const [notice, setNotice] = useState('')
+  const [pace, setPace] = useState(1)
   const [copied, setCopied] = useState('')
   const assistant = useAssistant()
   const begun = useRef({ token: '', voice: undefined as string | undefined })
@@ -49,6 +52,7 @@ export default function HostCall() {
   const bottom = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    setPace(loadPace())
     setPasscode(localStorage.getItem(PASSCODE_KEY) || '')
     try { setBrief({ ...EMPTY, ...JSON.parse(localStorage.getItem(BRIEF_KEY) || '{}') }) } catch { /* start empty */ }
     void loadState<SavedVoice[]>(VOICES).then(saved => setVoices(saved || [])).catch(() => undefined)
@@ -141,6 +145,7 @@ export default function HostCall() {
               {chosen && (
                 <>
                   <VoicePreview key={chosen.id} voice={chosen} wide />
+                  <PacePicker pace={pace} onChange={setPace} />
                   <p className="phone-note">You talk with your microphone as usual, and can have typed replies spoken in this voice. The GPU is billed from when the candidate joins until about 3 minutes after the call.</p>
                   <label className="phone-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />This is my voice, or I have permission to use it on calls</label>
                 </>
@@ -192,6 +197,7 @@ export default function HostCall() {
                 {assistant.clone !== 'off' && (speaking
                   ? <button className="danger-button" type="button" onClick={assistant.hush}><Square size={15} />{assistant.voiceState === 'preparing' ? 'Cancel' : 'Stop talking'}</button>
                   : <button className="primary-button purple" type="button" disabled={!canSpeak || !reply.trim()} onClick={() => say(reply)}><Volume2 size={16} />Say in cloned voice</button>)}
+                {assistant.clone !== 'off' && <PacePicker pace={pace} onChange={setPace} />}
                 <p className="phone-note" aria-live="polite">{CLONE_TEXT[assistant.clone]}</p>
               </section>
             </div>

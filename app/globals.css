@@ -1052,7 +1052,10 @@ a[aria-disabled='true'] {
   padding: 4px;
 }
 
-.app-tabs a {
+.app-tabs :is(a, button) {
+  border: 0;
+  background: none;
+  cursor: pointer;
   flex: 1;
   border-radius: 12px;
   color: inherit;
@@ -1063,7 +1066,7 @@ a[aria-disabled='true'] {
   text-decoration: none;
 }
 
-.app-tabs a[aria-current] {
+.app-tabs :is([aria-current], [aria-checked="true"]) {
   background: rgb(var(--black) / .84);
   color: #fff;
 }
@@ -1077,3 +1080,12 @@ a[aria-disabled='true'] {
 .phone-test audio:not([controls]) { display: none; }
 
 .glass .preview-small { width: 46px; padding: 0; }
+
+.pace {
+  display: grid;
+  width: 100%;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.pace .app-tabs button { padding: 11px 2px; font-size: 14px; }

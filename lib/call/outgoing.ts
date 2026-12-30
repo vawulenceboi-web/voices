@@ -1,3 +1,4 @@
+import { changePace, loadPace } from '@/lib/pace'
 import { pieces } from './pieces'
 
 export type VoiceState = 'idle' | 'preparing' | 'speaking'
@@ -38,9 +39,10 @@ export class Outgoing {
     run.gain.connect(this.monitor)
     this.onState('preparing')
     const heard: string[] = []
+    const pace = loadPace()
     let next = 0
     const request = (index: number) => {
-      const audio = this.make(parts[index], signal).then(data => this.context.decodeAudioData(data))
+      const audio = this.make(parts[index], signal).then(data => this.context.decodeAudioData(data)).then(sound => this.atPace(sound, pace))
       audio.catch(() => undefined)
       return audio
     }
@@ -78,6 +80,14 @@ export class Outgoing {
       if (this.current === run) this.finish(run)
     }
     return heard.join(' ')
+  }
+
+  private atPace(sound: AudioBuffer, pace: number) {
+    if (pace === 1) return sound
+    const samples = changePace(sound.getChannelData(0), sound.sampleRate, pace)
+    const changed = this.context.createBuffer(1, samples.length, sound.sampleRate)
+    changed.getChannelData(0).set(samples)
+    return changed
   }
 
   /** Goes quiet within a few hundredths of a second. */

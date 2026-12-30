@@ -1,4 +1,4 @@
-import { SAMPLE_RATE, toWav } from './phone-voice'
+import { SAMPLE_RATE } from './phone-voice'
 
 // What My Voice and Calls share. One passcode and one list of voices serve both.
 export type SavedVoice = { id: string; name: string; audio: Float32Array }
@@ -13,11 +13,10 @@ export const toBase64 = (blob: Blob) => new Promise<string>((resolve, reject) =>
   reader.readAsDataURL(blob)
 })
 
-/** WAV opens in every app the clip might be shared to. */
 export async function decodeClip(base64: string) {
   const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0))
   const audio = await new OfflineAudioContext(1, 1, SAMPLE_RATE).decodeAudioData(bytes.buffer)
-  return toWav(audio.getChannelData(0))
+  return audio.getChannelData(0)
 }
 
 export class RequestError extends Error {
