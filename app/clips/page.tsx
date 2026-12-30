@@ -6,6 +6,7 @@ import { AppTabs } from '@/components/app-tabs'
 import { PacePicker } from '@/components/pace-picker'
 import { VoicePreview } from '@/components/voice-preview'
 import { call, decodeClip, PASSCODE_KEY, RequestError, type SavedVoice, toBase64, VOICES, wait } from '@/lib/clip-client'
+import { forgetLines } from '@/lib/lines'
 import { changePace, loadPace } from '@/lib/pace'
 import { extractReference, SAMPLE_RATE, toWav } from '@/lib/phone-voice'
 import { clearState, loadState, saveState } from '@/lib/phone-store'
@@ -143,11 +144,12 @@ export default function Clips() {
   }
 
   const remove = async (voice: SavedVoice) => {
-    if (!confirm(`Delete "${voice.name}" from this phone?`)) return
+    if (!confirm(`Delete "${voice.name}" and its prepared lines from this phone?`)) return
     const next = voices.filter(item => item.id !== voice.id)
     await saveState(VOICES, next)
     // Samples of the cloned voice that an earlier version kept.
     await clearState(`preview-${voice.id}`)
+    await forgetLines(voice.id)
     localStorage.removeItem(`preview-job-${voice.id}`)
     setVoices(next)
     if (selected === voice.id) setSelected(next[0]?.id || '')

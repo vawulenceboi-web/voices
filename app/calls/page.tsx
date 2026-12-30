@@ -1,12 +1,13 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, Copy, Lock, Mic, MicOff, Phone, PhoneOff, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react'
+import { ChevronDown, Copy, Lock, MessageSquareQuote, Mic, MicOff, Phone, PhoneOff, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react'
 import { AppTabs } from '@/components/app-tabs'
 import { DocumentField } from '@/components/document-field'
 import { PacePicker } from '@/components/pace-picker'
 import { VoicePreview } from '@/components/voice-preview'
 import { PASSCODE_KEY, type SavedVoice, toBase64, VOICES } from '@/lib/clip-client'
+import { isReady, loadLines, type ReadyLine } from '@/lib/lines'
 import { loadPace } from '@/lib/pace'
 import { toWav } from '@/lib/phone-voice'
 import { loadState } from '@/lib/phone-store'
@@ -36,10 +37,11 @@ export default function HostCall() {
   const [notice, setNotice] = useState('')
   const [pace, setPace] = useState(1)
   const [copied, setCopied] = useState('')
+  const [lines, setLines] = useState<ReadyLine[]>([])
   const assistant = useAssistant()
-  const begun = useRef({ token: '', voice: undefined as string | undefined })
+  const begun = useRef({ token: '', voice: undefined as string | undefined, linesOnly: false })
   const call = useCall('host', {
-    onMicrophone: microphone => assistant.open(microphone, begun.current.token, brief, passcode || '', begun.current.voice, call.voice),
+    onMicrophone: microphone => assistant.open(microphone, begun.current.token, brief, passcode || '', begun.current.voice, call.voice, begun.current.linesOnly),
     onRemote: assistant.hear,
     mix: assistant.mix,
     onEnd: assistant.close,
@@ -68,6 +70,12 @@ export default function HostCall() {
       if (list.some(voice => voice.id === last)) setVoiceId(last)
     }).catch(() => undefined)
   }, [])
+  useEffect(() => {
+    let current = true
+    setLines([])
+    if (voiceId) void loadLines(voiceId).then(all => { if (current) setLines(all.filter(isReady)) }).catch(() => undefined)
+    return () => { current = false }
+  }, [voiceId])
   // Only the transcript scrolls. Moving the page would pull the replies away.
   useEffect(() => { if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight }, [assistant.lines])
 
@@ -78,7 +86,7 @@ export default function HostCall() {
     localStorage.setItem(BRIEF_KEY, JSON.stringify({ ...next, resume: '' }))
   }
 
-  const begin = async () => {
+  const begin = async (linesOnly = false) => {
     setNotice('')
     const response = await startCall(passcode || '').catch(() => undefined)
     const data = await response?.json().catch(() => undefined)
@@ -87,7 +95,7 @@ export default function HostCall() {
       setPasscode('')
     }
     if (!response?.ok) return setNotice(data?.detail || 'Could not start a call. Try again.')
-    begun.current = { token: data.host, voice: chosen && await toBase64(toWav(chosen.audio)) }
+    begun.current = { token: data.host, voice: chosen && await toBase64(toWav(chosen.audio)), linesOnly }
     setInvite(`${location.origin}/call#${data.guest}`)
     await call.start(data.host)
   }
@@ -155,6 +163,8 @@ export default function HostCall() {
                 </>
               )}
               <button className="primary-button" type="button" disabled={Boolean(voiceId) && !allowed} onClick={() => void begin()}><Phone size={16} />New call</button>
+              {chosen && lines.length > 0 && <><button className="secondary-button" type="button" disabled={!allowed} onClick={() => void begin(true)}><MessageSquareQuote size={16} />Call now with prepared lines</button><p className="phone-note">Starts without waiting for a GPU. The candidate hears only the {lines.length} {lines.length === 1 ? 'line' : 'lines'} you prepared until a GPU is ready.</p></>}
+              {chosen && !lines.length && <p className="phone-note">Prepare a few lines in Lines, and you can call without waiting for a GPU.</p>}
             </section>
             <details className="studio-section call-brief">
               <summary><Sparkles size={18} /><span>Help the suggested replies<small>{brief.job.trim() || brief.resume.trim() ? 'Details added' : 'Optional'}</small></span><ChevronDown size={18} /></summary>
@@ -168,6 +178,7 @@ export default function HostCall() {
           <section className="studio-section">
             <h2>Getting your cloned voice ready…</h2>
             <p className="phone-note">Your invite link appears here as soon as a GPU is ready. This often takes under a minute, but can be longer when RunPod is busy. Waiting for a free GPU costs nothing. Keep this page open.</p>
+            {lines.length > 0 && <><button className="secondary-button" type="button" onClick={assistant.begin}><MessageSquareQuote size={16} />Start now with prepared lines</button><p className="phone-note">The candidate hears only your prepared lines until a GPU is ready.</p></>}
           </section>
         )}
         {active && call.state !== 'preparing' && (
@@ -178,7 +189,7 @@ export default function HostCall() {
                 <button className="secondary-button" type="button" onClick={() => void copy('invite', invite)}><Copy size={16} />{copied === 'invite' ? 'Copied' : 'Copy invite link'}</button>
               </section>
             )}
-            {assistant.clone !== 'off' && <p className="phone-note call-talk" aria-live="polite">{assistant.clone === 'ready' ? 'Say one or two sentences, then pause. They hear only your cloned voice, a few seconds later.' : 'Your cloned voice is coming back. They see “One moment” until then.'}</p>}
+            {assistant.clone !== 'off' && <p className="phone-note call-talk" aria-live="polite">{assistant.clone === 'ready' ? 'Say one or two sentences, then pause. They hear only your cloned voice, a few seconds later.' : lines.length ? 'Only your prepared lines can be heard until a GPU is ready.' : 'Your cloned voice is coming back. They see “One moment” until then.'}</p>}
             <div className="call-grid">
               <section className="studio-section call-transcript" aria-label="Transcript">
                 <h2>Transcript</h2>
@@ -198,6 +209,12 @@ export default function HostCall() {
                   <h2><Sparkles size={18} />Suggested replies</h2>
                   <button className="icon-button small" type="button" aria-label="New suggestions" onClick={() => void assistant.ask(true)}><RefreshCw className={assistant.thinking ? 'spin' : ''} size={16} /></button>
                 </div>
+                {assistant.clone !== 'off' && lines.length > 0 && (
+                  <details className="call-prepared" open>
+                    <summary><MessageSquareQuote size={16} /><span>Prepared lines</span><ChevronDown size={16} /></summary>
+                    <div>{lines.map(line => <button key={line.id} className="secondary-button" type="button" disabled={call.state !== 'live'} onClick={() => void assistant.say(line.text, line.audio)}><Volume2 size={15} />{line.text}</button>)}</div>
+                  </details>
+                )}
                 {!assistant.ideas.length && <p className="phone-note">{assistant.thinking ? 'Thinking…' : 'Suggestions appear when the candidate pauses. Only you can see them.'}</p>}
                 {assistant.ideas.map((idea, index) => (
                   <div key={index} className="call-idea">

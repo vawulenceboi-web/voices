@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { SAMPLE_RATE } from '../phone-voice'
 import { Ears } from './ears'
 import { isEcho } from './echo'
 import { Outgoing, SpeechError, type Prepared, type Voice, type VoiceState } from './outgoing'
@@ -53,7 +54,12 @@ export function useAssistant() {
     voice: Voice
     lastMade: number
     ready?: boolean
+    /** The recruiter chose to talk before a GPU was ready, with lines made earlier. */
+    linesOnly: boolean
+    begin?: () => void
+    /** Lines waiting for a GPU to make them. */
     waiting: Set<Prepared>
+    queued: Set<Prepared>
     turn: Promise<void>
     played: { text: string; until: number }[]
   } | null>(null)
@@ -92,16 +98,17 @@ export function useAssistant() {
     const now = live.current
     if (!now) return
     now.ready = ready
-    now.voice.ready(ready)
+    now.voice.ready(ready || now.linesOnly)
     setClone(ready ? 'ready' : 'warming')
   }, [])
 
   /** Speaks a line that is already in the transcript. Lines wait for the one before. */
-  const speak = useCallback((id: string, text: string) => {
+  const speak = useCallback((id: string, text: string, samples?: Float32Array) => {
     const now = live.current!
-    const prepared = now.outgoing.prepare(text)
+    const prepared = samples ? now.outgoing.recorded(text, samples, SAMPLE_RATE) : now.outgoing.prepare(text)
+    if (samples) now.queued.add(prepared)
+    else now.waiting.add(prepared)
     const echo = { text, until: Infinity }
-    now.waiting.add(prepared)
     now.played.push(echo)
     const settle = (heard: string) => update(all => all.flatMap(line => line.id !== id ? [line] : heard ? [{ ...line, text: heard, live: false }] : []))
     return now.turn = now.turn.then(async () => {
@@ -112,12 +119,14 @@ export function useAssistant() {
         settle(error instanceof SpeechError ? error.heard : '')
         if (now !== live.current) return
         setProblem(error instanceof Error ? error.message : String(error))
+        if (samples) return
         // The GPU is gone, so look for another.
         now.waiting.forEach(other => other.cancel.abort())
         setReady(false)
         void now.warm?.()
       } finally {
         now.waiting.delete(prepared)
+        now.queued.delete(prepared)
         echo.until = Date.now() + ECHO_MS
       }
     })
@@ -126,6 +135,7 @@ export function useAssistant() {
   const hush = useCallback(() => {
     const now = live.current
     now?.waiting.forEach(prepared => prepared.cancel.abort())
+    now?.queued.forEach(prepared => prepared.cancel.abort())
     now?.outgoing.stop()
   }, [])
 
@@ -160,7 +170,7 @@ export function useAssistant() {
           void speak(target, text)
         } else {
           update(all => all.filter(line => line.id !== target))
-          setProblem('The candidate did not hear that. Your cloned voice is coming back.')
+          setProblem(now.linesOnly ? 'The candidate did not hear that. Until a GPU is ready, they only hear prepared lines.' : 'The candidate did not hear that. Your cloned voice is coming back.')
         }
       },
       onError: setProblem,
@@ -168,7 +178,7 @@ export function useAssistant() {
   }, [ask, hush, speak, update])
 
   /** Builds the outgoing sound. Must run inside the tap that starts the call. */
-  const open = useCallback(async (microphone: MediaStreamTrack, token: string, brief: Brief, passcode: string, voice: string | undefined, line: Voice) => {
+  const open = useCallback(async (microphone: MediaStreamTrack, token: string, brief: Brief, passcode: string, voice: string | undefined, line: Voice, linesOnly = false) => {
     const context = new AudioContext()
     // Another app or a locked screen can pause the sound; any return restarts it.
     const wake = () => { if (context.state !== 'running' && context.state !== 'closed') void context.resume().catch(() => undefined) }
@@ -211,7 +221,7 @@ export function useAssistant() {
     setLines([])
     setIdeas([])
     setProblem('')
-    const now = live.current = { context, token, brief, outgoing, make, closing, lastSpeech: Date.now(), cloned: Boolean(voice), voice: line, lastMade: 0, waiting: new Set(), turn: Promise.resolve(), played: [] } as NonNullable<typeof live.current>
+    const now = live.current = { context, token, brief, outgoing, make, closing, lastSpeech: Date.now(), cloned: Boolean(voice), voice: line, lastMade: 0, linesOnly: Boolean(voice) && linesOnly, waiting: new Set(), queued: new Set(), turn: Promise.resolve(), played: [] } as NonNullable<typeof live.current>
     now.mine = listen('recruiter', new MediaStream([microphone]))
     now.mine.quick = now.cloned
     outgoing.hold(now.cloned)
@@ -237,12 +247,23 @@ export function useAssistant() {
     setReady(false)
     // Nobody is on the line yet, so there is nothing to write down.
     now.mine.setPaused(true)
-    await now.warm()
+    const begun = new Promise<void>(resolve => { now.begin = resolve })
+    const warmed = now.warm()
+    if (!now.linesOnly) await Promise.race([warmed, begun])
     if (closing.signal.aborted) throw new DOMException('Stopped', 'AbortError')
-    if (!now.ready) throw new Error(`The cloned voice could not start. ${reason}`)
+    if (!now.ready && !now.linesOnly) throw new Error(`The cloned voice could not start. ${reason}`)
     now.mine.setPaused(false)
     now.lastSpeech = Date.now()
   }, [listen, setReady])
+
+  /** Stops waiting for a GPU. It is still looked for, and talking works once it is there. */
+  const begin = useCallback(() => {
+    const now = live.current
+    if (!now || now.ready || !now.cloned) return
+    now.linesOnly = true
+    now.voice.ready(true)
+    now.begin?.()
+  }, [])
 
   const hear = useCallback((stream: MediaStream) => {
     if (!live.current) return
@@ -271,7 +292,7 @@ export function useAssistant() {
     void now.warm()
   }, [setReady])
 
-  const say = useCallback(async (text: string) => {
+  const say = useCallback(async (text: string, samples?: Float32Array) => {
     const now = live.current
     if (!now || !text.trim()) return
     setProblem('')
@@ -279,8 +300,8 @@ export function useAssistant() {
     if (!now.cloned) now.mine?.setPaused(true)
     const id = crypto.randomUUID()
     update(all => [...all, { id, who: 'recruiter', text: text.trim(), cloned: true, live: true }])
-    await speak(id, text)
-    if (!now.waiting.size) now.mine?.setPaused(false)
+    await speak(id, text, samples)
+    if (!now.waiting.size && !now.queued.size) now.mine?.setPaused(false)
   }, [speak, update])
 
   const close = useCallback(() => {
@@ -291,6 +312,7 @@ export function useAssistant() {
     if (!now) return
     now.closing.abort()
     now.waiting.forEach(prepared => prepared.cancel.abort())
+    now.queued.forEach(prepared => prepared.cancel.abort())
     now.outgoing.stop()
     clearInterval(now.warming)
     now.mine?.close()
@@ -303,5 +325,5 @@ export function useAssistant() {
 
   useEffect(() => close, [close])
 
-  return { lines, ideas, thinking, voiceState, clone, problem, open, hear, mix, connected, say, hush, ask, close }
+  return { lines, ideas, thinking, voiceState, clone, problem, open, begin, hear, mix, connected, say, hush, ask, close }
 }

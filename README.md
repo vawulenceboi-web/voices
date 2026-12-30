@@ -260,6 +260,16 @@ phone and sent with each clip, so RunPod needs no storage.
 | `RUNPOD_API_KEY` | RunPod key that may run the endpoint |
 | `APP_PASSCODE` | At least 8 characters. Without it the app refuses to run, because every clip costs credit |
 
+## Prepared lines (`/lines`)
+
+Sentences made in a cloned voice before a call. In the call, one tap plays them
+at once, with no GPU. They are kept on the device with the voice, and deleted with it.
+
+- Made on the same endpoint as `/clips`, or free on the phone with the engine
+  from `/phone-test`. That page reloads between steps to give memory back.
+- `lib/lines.ts` stores them. The page needs cross-origin isolation, which only a
+  full page load can switch on, so the tabs are plain links.
+
 ## Live calls (`/calls` and `/call`)
 
 A browser call between a recruiter and a candidate. It has a
@@ -278,6 +288,10 @@ live transcript, private reply suggestions, and typed replies in a cloned voice.
   can go silent when an audio element and the transcript read the same sound.
 - The Worker logs a `call report` for each side (route, packets, sound level, how it
   is played). It holds no addresses or speech.
+- With a cloned voice, the link appears only once a GPU is ready, so the recruiter
+  does the waiting. The microphone is never sent: it becomes text, then the clone.
+- A call can also start with only prepared lines. A GPU is still looked for, and
+  talking works once it is there.
 - Typed replies are split into pieces so the first can play while the rest are made
   by Chatterbox. It stops when the candidate talks over it. Chatterbox is text to
   speech; live voice conversion would need another model feeding `Outgoing`.

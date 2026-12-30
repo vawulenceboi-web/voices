@@ -65,6 +65,13 @@ export class Outgoing {
     return prepared
   }
 
+  /** A line whose sound already exists, so it needs no GPU. */
+  recorded(text: string, samples: Float32Array, rate: number): Prepared {
+    const sound = this.context.createBuffer(1, samples.length, rate)
+    sound.getChannelData(0).set(samples)
+    return { parts: [text], made: [Promise.resolve(this.atPace(sound, loadPace()))], cancel: new AbortController() }
+  }
+
   private request({ parts, made, cancel }: Prepared) {
     const pace = loadPace()
     const audio = this.make(parts[made.length], cancel.signal).then(data => this.context.decodeAudioData(data)).then(sound => this.atPace(sound, pace))

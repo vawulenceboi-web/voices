@@ -1,12 +1,11 @@
-import Link from 'next/link'
+const TABS = [['/clips', 'My Voice'], ['/lines', 'Lines'], ['/calls', 'Calls']]
 
-const TABS = [['/clips', 'My Voice'], ['/calls', 'Calls']]
-
-/** Switches between the owner's two pages. Never shown to candidates. */
+/** Switches between the owner's pages. Never shown to candidates. */
 export function AppTabs({ current }: { current: string }) {
   return (
     <nav className="app-tabs" aria-label="Apps">
-      {TABS.map(([href, name]) => <Link key={href} href={href} aria-current={href === current ? 'page' : undefined}>{name}</Link>)}
+      {/* Full page loads: the isolation Lines needs is set by headers. */}
+      {TABS.map(([href, name]) => <a key={href} href={href} aria-current={href === current ? 'page' : undefined}>{name}</a>)}
     </nav>
   )
 }
