@@ -32,7 +32,6 @@ export default function HostCall() {
   const [invite, setInvite] = useState('')
   const [reply, setReply] = useState('')
   const [notice, setNotice] = useState('')
-  const [previewNote, setPreviewNote] = useState('')
   const [copied, setCopied] = useState('')
   const assistant = useAssistant()
   const begun = useRef({ token: '', voice: undefined as string | undefined })
@@ -141,8 +140,7 @@ export default function HostCall() {
               {!voices.length && <p className="phone-note">Add a voice in My Voice to use it here.</p>}
               {chosen && (
                 <>
-                  <VoicePreview key={chosen.id} voice={chosen} passcode={passcode} onError={setNotice} onNote={setPreviewNote} wide />
-                  {previewNote && <p className="phone-note" aria-live="polite">{previewNote}</p>}
+                  <VoicePreview key={chosen.id} voice={chosen} wide />
                   <p className="phone-note">You talk with your microphone as usual, and can have typed replies spoken in this voice. The GPU is billed from when the candidate joins until about 3 minutes after the call.</p>
                   <label className="phone-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />This is my voice, or I have permission to use it on calls</label>
                 </>

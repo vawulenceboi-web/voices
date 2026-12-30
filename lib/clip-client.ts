@@ -4,9 +4,6 @@ import { SAMPLE_RATE, toWav } from './phone-voice'
 export type SavedVoice = { id: string; name: string; audio: Float32Array }
 export const PASSCODE_KEY = 'clips-passcode'
 export const VOICES = 'clip-voices'
-export const previewKey = (id: string) => `preview-${id}`
-/** A preview still being made, so leaving the page does not pay for it twice. */
-export const previewJobKey = (id: string) => `preview-job-${id}`
 export const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 export const toBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
