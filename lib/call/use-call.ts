@@ -6,6 +6,7 @@ import { Call, openMicrophone, type CallState } from './connection'
 import type { Voice } from './outgoing'
 
 type Hooks = {
+  /** The call opens when this is done, so it can wait for a voice to be ready. */
   onMicrophone?: (microphone: MediaStreamTrack) => void | Promise<void>
   onRemote?: (stream: MediaStream) => void
   /** Plays the call another way, or stops doing so. */
@@ -27,6 +28,12 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
   const playing = useRef('nothing')
   const clips = useRef<ClipPlayer | null>(null)
   const held = useRef(false)
+  const ready = useRef(true)
+  const attempt = useRef(0)
+  const [heard, setHeard] = useState<'not yet' | 'yes' | 'paused'>('not yet')
+  const heardNow = useRef(heard)
+  heardNow.current = heard
+  const mutedNow = useRef(false)
 
   /** A locked screen pauses the page and drops the call. */
   const stayAwake = useCallback(async () => {
@@ -52,27 +59,50 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
   const start = useCallback(async (token: string) => {
     setError('')
     setMuted(false)
-    setState('connecting')
+    mutedNow.current = false
+    setState(role === 'host' ? 'preparing' : 'connecting')
+    setHeard('not yet')
+    call.current = null
+    const mine = ++attempt.current
     // Starting playback inside the tap lets iPhones play the call later.
     void speaker.current?.play().catch(() => undefined)
     clips.current?.close()
     clips.current = role === 'guest' ? new ClipPlayer() : null
     held.current = false
+    ready.current = true
     try {
       microphone.current = await openMicrophone()
+      if (mine !== attempt.current) return stop()
+      // Nobody listens to the candidate before they can hear an answer.
+      if (role === 'guest') microphone.current.enabled = false
+      void stayAwake()
       await latest.current.onMicrophone?.(microphone.current)
+      if (mine !== attempt.current) return
     } catch (cause) {
+      if (mine !== attempt.current) return
       stop()
       setState('idle')
       setError(cause instanceof Error ? cause.message : String(cause))
       return
     }
-    void stayAwake()
     call.current = new Call(role, token, held.current ? null : microphone.current, {
-      onClip: (samples, rate) => samples ? clips.current?.play(samples, rate) : clips.current?.stop(),
+      onClip: (samples, rate) => {
+        const player = clips.current
+        if (!samples) return player?.stop()
+        player?.play(samples, rate)
+        setTimeout(() => {
+          if (!player || player !== clips.current) return
+          if (player.state !== 'running') setError('Tap the page once to hear the call.')
+          if (player.count === 1) call.current?.logSound()
+        }, 1000)
+      },
+      onReady: on => {
+        if (on && microphone.current && !mutedNow.current) microphone.current.enabled = true
+        setHeard(old => on ? 'yes' : old === 'not yet' ? old : 'paused')
+      },
       onState: next => { setState(next); if (next === 'ended') stop() },
       onError: setError,
-      playing: () => playing.current === 'element' && speaker.current?.paused ? 'paused' : playing.current,
+      playing: () => (playing.current === 'element' && speaker.current?.paused ? 'paused' : playing.current) + (clips.current ? `+clips${clips.current.count}+${clips.current.state}` : ''),
       onRemote: stream => {
         latest.current.onRemote?.(stream)
         if (playing.current === 'mixer') latest.current.mix?.(stream)
@@ -81,14 +111,15 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
         speaker.current.srcObject = stream
         void speaker.current.play().catch(() => setError('Tap the page once to hear the call.'))
       },
-    })
+    }, ready.current)
   }, [role, stop, stayAwake])
 
   const toggleMute = useCallback(() => {
     if (!microphone.current) return
-    microphone.current.enabled = !microphone.current.enabled
-    setMuted(!microphone.current.enabled)
-  }, [])
+    mutedNow.current = !mutedNow.current
+    setMuted(mutedNow.current)
+    microphone.current.enabled = !mutedNow.current && (role === 'host' || heardNow.current !== 'not yet')
+  }, [role])
 
   /** How the cloned voice reaches the other side. */
   const voice = useMemo<Voice>(() => ({
@@ -97,6 +128,10 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     hold: on => {
       held.current = on
       void call.current?.setOutgoing(on ? null : microphone.current)
+    },
+    ready: on => {
+      ready.current = on
+      call.current?.setReady(on)
     },
   }), [])
 
@@ -112,7 +147,13 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     call.current?.logSound()
   }, [])
 
-  const end = useCallback(() => call.current?.end(), [])
+  const end = useCallback(() => {
+    if (call.current) return call.current.end()
+    // Still getting ready: nobody has joined, so there is nothing to hang up.
+    attempt.current++
+    stop()
+    setState('idle')
+  }, [stop])
 
   useEffect(() => {
     const resume = () => { if (speaker.current?.srcObject && speaker.current.paused) void speaker.current.play().then(() => setError('')).catch(() => undefined) }
@@ -123,11 +164,12 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     return () => { document.removeEventListener('click', resume); document.removeEventListener('visibilitychange', back); leave() }
   }, [stayAwake])
 
-  return { state, muted, error, start, end, toggleMute, voice, switchSound, speaker }
+  return { state, heard, muted, error, start, end, toggleMute, voice, switchSound, speaker }
 }
 
 export const STATE_TEXT: Record<CallState | 'idle', string> = {
   idle: '',
+  preparing: 'Getting ready…',
   connecting: 'Connecting…',
   waiting: 'Waiting for the other person…',
   live: 'Connected',

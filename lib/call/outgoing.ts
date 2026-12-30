@@ -10,6 +10,8 @@ export type Voice = {
   stop: () => void
   /** Keeps the microphone away from the candidate. */
   hold: (on: boolean) => void
+  /** Whether the candidate should see the call as connected. */
+  ready: (on: boolean) => void
 }
 export type Prepared = { parts: string[]; made: Promise<AudioBuffer>[]; cancel: AbortController }
 
@@ -25,7 +27,7 @@ export class SpeechError extends Error {
 const inTime = <T,>(work: Promise<T>, ms: number) => {
   let timer: ReturnType<typeof setTimeout>
   return Promise.race([work, new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('The cloned voice is taking too long. Use your real voice.')), ms)
+    timer = setTimeout(() => reject(new Error('The cloned voice is taking too long, so the candidate did not hear that.')), ms)
   })]).finally(() => clearTimeout(timer))
 }
 

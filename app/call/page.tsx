@@ -8,7 +8,7 @@ import { STATE_TEXT, useCall } from '@/lib/call/use-call'
 export default function JoinCall() {
   const [token, setToken] = useState<string | null>(null)
   const [agreed, setAgreed] = useState(false)
-  const { state, muted, error, start, end, toggleMute, speaker } = useCall('guest')
+  const { state, heard, muted, error, start, end, toggleMute, speaker } = useCall('guest')
   useEffect(() => setToken(location.hash.slice(1)), [])
   const active = state !== 'idle' && state !== 'ended'
 
@@ -32,7 +32,7 @@ export default function JoinCall() {
         )}
         {active && (
           <section className="studio-section">
-            <h2 aria-live="polite">{STATE_TEXT[state]}</h2>
+            <h2 aria-live="polite">{state !== 'live' || heard === 'yes' ? STATE_TEXT[state] : heard === 'paused' ? 'One moment…' : STATE_TEXT.connecting}</h2>
             <button className="secondary-button" type="button" onClick={toggleMute}>{muted ? <MicOff size={16} /> : <Mic size={16} />}{muted ? 'Unmute' : 'Mute'}</button>
             <button className="danger-button" type="button" onClick={end}><PhoneOff size={16} />Leave</button>
           </section>

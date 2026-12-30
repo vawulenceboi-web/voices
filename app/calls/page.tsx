@@ -21,7 +21,7 @@ const FIELDS: { key: keyof Brief; label: string; hint: string; note?: string }[]
   { key: 'job', label: 'Job details', hint: 'Or paste the job post. Add pay, location, visas, notice period and interview steps.' },
   { key: 'resume', label: 'Candidate résumé', hint: 'Or paste the text', note: 'The file stays on this device and is not saved. Its text goes to the AI for suggestions during the call.' },
 ]
-const CLONE_TEXT = { off: '', waiting: 'Cloned voice: starts when the candidate joins', warming: 'Cloned voice: getting ready. Use your microphone until then.', ready: 'Cloned voice: ready', failed: 'Cloned voice: not available, use your microphone' }
+const CLONE_TEXT = { off: '', warming: 'Cloned voice: getting ready', ready: 'Cloned voice: ready', failed: 'Cloned voice: not available. End the call and try again.' }
 
 /** The recruiter's private dashboard. Nothing here is spoken unless they choose it. */
 export default function HostCall() {
@@ -113,8 +113,8 @@ export default function HostCall() {
           {active && (
             <div className="call-bar">
               <span className={`call-status ${call.state}`} aria-live="polite">{STATE_TEXT[call.state]}</span>
-              <button className="secondary-button" type="button" onClick={call.toggleMute}>{call.muted ? <MicOff size={16} /> : <Mic size={16} />}{call.muted ? 'Unmute' : 'Mute'}</button>
-              <button className="danger-button" type="button" onClick={call.end}><PhoneOff size={16} />End call</button>
+              {call.state !== 'preparing' && <button className="secondary-button" type="button" onClick={call.toggleMute}>{call.muted ? <MicOff size={16} /> : <Mic size={16} />}{call.muted ? 'Unmute' : 'Mute'}</button>}
+              <button className="danger-button" type="button" onClick={call.end}><PhoneOff size={16} />{call.state === 'preparing' ? 'Cancel' : 'End call'}</button>
             </div>
           )}
         </header>
@@ -150,7 +150,7 @@ export default function HostCall() {
                 <>
                   <VoicePreview key={chosen.id} voice={chosen} wide />
                   <PacePicker pace={pace} onChange={setPace} />
-                  <p className="phone-note">What you say is turned into text and spoken again in this voice, so the candidate hears it a few seconds later. You can switch to your real voice during the call. The GPU is billed from when the candidate joins until about 3 minutes after the call.</p>
+                  <p className="phone-note">What you say is turned into text and spoken again in this voice, so the candidate hears it a few seconds later. Your real voice is never sent. The GPU is billed from when it is ready until about 3 minutes after the call, so send the link straight away.</p>
                   <label className="phone-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />This is my voice, or I have permission to use it on calls</label>
                 </>
               )}
@@ -164,7 +164,13 @@ export default function HostCall() {
           </>
         )}
 
-        {active && (
+        {call.state === 'preparing' && (
+          <section className="studio-section">
+            <h2>Getting your cloned voice ready…</h2>
+            <p className="phone-note">Your invite link appears here as soon as a GPU is ready. This often takes under a minute, but can be longer when RunPod is busy. Waiting for a free GPU costs nothing. Keep this page open.</p>
+          </section>
+        )}
+        {active && call.state !== 'preparing' && (
           <>
             {call.state !== 'live' && (
               <section className="studio-section call-invite">
@@ -172,16 +178,7 @@ export default function HostCall() {
                 <button className="secondary-button" type="button" onClick={() => void copy('invite', invite)}><Copy size={16} />{copied === 'invite' ? 'Copied' : 'Copy invite link'}</button>
               </section>
             )}
-            {assistant.clone !== 'off' && (
-              <section className="studio-section call-talk">
-                <h2>When you talk, they hear</h2>
-                <div className="app-tabs" role="radiogroup" aria-label="When you talk, they hear">
-                  <button type="button" role="radio" aria-checked={assistant.cloned} onClick={() => assistant.talkCloned(true)}>Cloned voice</button>
-                  <button type="button" role="radio" aria-checked={!assistant.cloned} onClick={() => assistant.talkCloned(false)}>My real voice</button>
-                </div>
-                <p className="phone-note" aria-live="polite">{!assistant.cloned ? 'They hear your microphone directly.' : assistant.clone === 'ready' ? 'Say one or two sentences, then pause. They hear your cloned voice a few seconds later.' : 'They cannot hear you yet. Your cloned voice is getting ready. Tap My real voice to talk now.'}</p>
-              </section>
-            )}
+            {assistant.clone !== 'off' && <p className="phone-note call-talk" aria-live="polite">{assistant.clone === 'ready' ? 'Say one or two sentences, then pause. They hear only your cloned voice, a few seconds later.' : 'Your cloned voice is coming back. They see “One moment” until then.'}</p>}
             <div className="call-grid">
               <section className="studio-section call-transcript" aria-label="Transcript">
                 <h2>Transcript</h2>

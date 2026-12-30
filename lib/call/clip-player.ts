@@ -11,10 +11,15 @@ export class ClipPlayer {
     document.addEventListener('click', this.wake)
   }
 
+  /** For the logs: how many pieces came, and whether they could be heard. */
+  count = 0
+  get state() { return this.context.state }
+
   private wake = () => { if (this.context.state !== 'running' && this.context.state !== 'closed') void this.context.resume().catch(() => undefined) }
 
   play(samples: Int16Array, rate: number) {
     if (!samples.length) return
+    this.count++
     this.wake()
     const sound = this.context.createBuffer(1, samples.length, rate)
     const channel = sound.getChannelData(0)

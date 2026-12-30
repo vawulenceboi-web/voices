@@ -7,15 +7,17 @@ import { Outgoing, SpeechError, type Prepared, type Voice, type VoiceState } fro
 import { suggest, type Brief, type Turn } from './service'
 
 export type Line = Turn & { id: string; live?: boolean; cloned?: boolean }
-export type CloneState = 'off' | 'waiting' | 'warming' | 'ready' | 'failed'
+export type CloneState = 'off' | 'warming' | 'ready' | 'failed'
 
 const KEEP_WARM_MS = 150_000
+// The GPU switches off 3 minutes after its last job.
+const COLD_MS = 170_000
 const RETRIES = 3
 const RETRY_MS = 3000
 // A forgotten call must not keep the GPU on.
 const QUIET_MS = 10 * 60_000
 // A quick "mm-hm" should not cut a reply off; real talking should.
-const INTERRUPT_MS = 450
+const INTERRUPT_WORDS = 3
 // How long after it was played a speaker can still be heard as someone talking.
 const ECHO_MS = 4000
 const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -30,8 +32,6 @@ export function useAssistant() {
   const [thinking, setThinking] = useState(false)
   const [voiceState, setVoiceState] = useState<VoiceState>('idle')
   const [clone, setClone] = useState<CloneState>('off')
-  /** Whether the recruiter's own talking is spoken in the cloned voice. */
-  const [cloned, setCloned] = useState(false)
   const [problem, setProblem] = useState('')
   const transcript = useRef<Line[]>([])
   const live = useRef<{
@@ -44,11 +44,14 @@ export function useAssistant() {
     mine?: Ears
     theirs?: Ears
     speaker?: MediaStreamAudioSourceNode
-    warm?: () => void
+    warm?: () => Promise<void>
     warming?: ReturnType<typeof setInterval>
     connected?: boolean
     lastSpeech: number
+    /** The recruiter's own talking is spoken in the cloned voice, and never sent as it is. */
     cloned: boolean
+    voice: Voice
+    lastMade: number
     ready?: boolean
     waiting: Set<Prepared>
     turn: Promise<void>
@@ -85,6 +88,14 @@ export function useAssistant() {
     }
   }, [])
 
+  const setReady = useCallback((ready: boolean) => {
+    const now = live.current
+    if (!now) return
+    now.ready = ready
+    now.voice.ready(ready)
+    setClone(ready ? 'ready' : 'warming')
+  }, [])
+
   /** Speaks a line that is already in the transcript. Lines wait for the one before. */
   const speak = useCallback((id: string, text: string) => {
     const now = live.current!
@@ -99,13 +110,24 @@ export function useAssistant() {
         settle(await now.outgoing.speak(prepared))
       } catch (error) {
         settle(error instanceof SpeechError ? error.heard : '')
+        if (now !== live.current) return
         setProblem(error instanceof Error ? error.message : String(error))
+        // The GPU is gone, so look for another.
+        now.waiting.forEach(other => other.cancel.abort())
+        setReady(false)
+        void now.warm?.()
       } finally {
         now.waiting.delete(prepared)
         echo.until = Date.now() + ECHO_MS
       }
     })
-  }, [update])
+  }, [setReady, update])
+
+  const hush = useCallback(() => {
+    const now = live.current
+    now?.waiting.forEach(prepared => prepared.cancel.abort())
+    now?.outgoing.stop()
+  }, [])
 
   const listen = useCallback((who: Turn['who'], stream: MediaStream) => {
     const now = live.current!
@@ -116,9 +138,6 @@ export function useAssistant() {
         const line: Line = { id: crypto.randomUUID(), who, text: '', live: true }
         id = line.id
         update(all => [...all.filter(item => item.text || item.live), line])
-        if (who === 'candidate') {
-          setTimeout(() => { if (!now.cloned && now.theirs?.speaking && now.outgoing.speaking) now.outgoing.stop() }, INTERRUPT_MS)
-        }
       },
       onText: (text, state) => {
         // A finished turn may arrive after the next one has begun.
@@ -129,6 +148,8 @@ export function useAssistant() {
           // The candidate, heard by an open microphone.
           || (mine && isEcho(text, transcript.current.filter(line => line.who === 'candidate' && line.text).slice(-2).map(line => line.text))))
         if (echo) text = ''
+        // Judged by words, because the candidate's microphone may also hear the clone.
+        if (who === 'candidate' && now.outgoing.speaking && text.split(/\s+/).length >= INTERRUPT_WORDS) hush()
         const target = state === 'done' ? transcript.current.find(line => line.who === who && line.live && !line.cloned)?.id : id
         update(all => all.flatMap(line => line.id !== target ? [line] : state === 'done' && !text ? [] : [{ ...line, text: text || line.text, live: state !== 'done' }]))
         if (who === 'candidate' && text && state !== 'talking') void ask()
@@ -139,12 +160,12 @@ export function useAssistant() {
           void speak(target, text)
         } else {
           update(all => all.filter(line => line.id !== target))
-          setProblem('The candidate did not hear that. Your cloned voice is not ready yet.')
+          setProblem('The candidate did not hear that. Your cloned voice is coming back.')
         }
       },
       onError: setProblem,
     })
-  }, [ask, speak, update])
+  }, [ask, hush, speak, update])
 
   /** Builds the outgoing sound. Must run inside the tap that starts the call. */
   const open = useCallback(async (microphone: MediaStreamTrack, token: string, brief: Brief, passcode: string, voice: string | undefined, line: Voice) => {
@@ -167,7 +188,7 @@ export function useAssistant() {
       const ask = async (path: string, init: RequestInit) => {
         const response = await fetch(path, { ...init, headers, signal })
         const data = await response.json().catch(() => ({}))
-        if (!response.ok) throw new Error(data.detail || 'The cloned voice failed. Use your microphone.')
+        if (!response.ok) throw new Error(data.detail || 'The cloned voice failed.')
         return data
       }
       let data = await ask('/api/calls/speak', { method: 'POST', body: JSON.stringify({ text, voice }) })
@@ -182,6 +203,7 @@ export function useAssistant() {
         if (id && signal.aborted) void fetch(`/api/calls/speak?id=${id}`, { method: 'DELETE', headers }).catch(() => undefined)
         throw error
       }
+      if (live.current?.closing === closing) live.current.lastMade = Date.now()
       return Uint8Array.from(atob(data.audio), character => character.charCodeAt(0)).buffer
     }
     const outgoing = new Outgoing(context, line, make, setVoiceState)
@@ -189,37 +211,38 @@ export function useAssistant() {
     setLines([])
     setIdeas([])
     setProblem('')
-    const now = live.current = { context, token, brief, outgoing, make, closing, lastSpeech: Date.now(), cloned: Boolean(voice), waiting: new Set(), turn: Promise.resolve(), played: [] } as NonNullable<typeof live.current>
+    const now = live.current = { context, token, brief, outgoing, make, closing, lastSpeech: Date.now(), cloned: Boolean(voice), voice: line, lastMade: 0, waiting: new Set(), turn: Promise.resolve(), played: [] } as NonNullable<typeof live.current>
     now.mine = listen('recruiter', new MediaStream([microphone]))
     now.mine.quick = now.cloned
     outgoing.hold(now.cloned)
-    setCloned(now.cloned)
-    if (voice) {
-      let checking = false
-      const check = async () => {
-        // One failed check is often only a dropped connection.
-        for (let failures = 0; !closing.signal.aborted; ) {
-          try {
-            await make('Ready.', closing.signal)
-            now.ready = true
-            return setClone('ready')
-          } catch {
-            if (closing.signal.aborted) return
-            if (++failures > RETRIES) { now.ready = false; return setClone('failed') }
-            if (failures > 1) setClone('warming')
-            await wait(RETRY_MS, closing.signal).catch(() => undefined)
-          }
+    if (!voice) return setClone('off')
+    let reason = ''
+    const check = async () => {
+      // One failed check is often only a dropped connection.
+      for (let failures = 0; !closing.signal.aborted; ) {
+        try {
+          await make('Ready.', closing.signal)
+          return setReady(true)
+        } catch (error) {
+          if (closing.signal.aborted) return
+          reason = error instanceof Error ? error.message : String(error)
+          if (++failures > RETRIES) { setReady(false); return setClone('failed') }
+          await wait(RETRY_MS, closing.signal).catch(() => undefined)
         }
       }
-      now.warm = () => {
-        if (checking || !now.connected || Date.now() - now.lastSpeech > QUIET_MS) return
-        checking = true
-        void check().finally(() => { checking = false })
-      }
-      now.warming = setInterval(now.warm, KEEP_WARM_MS)
-      setClone('waiting')
-    } else setClone('off')
-  }, [listen])
+    }
+    let checking: Promise<void> | undefined
+    now.warm = () => checking ??= check().finally(() => { checking = undefined })
+    now.warming = setInterval(() => { if (Date.now() - now.lastSpeech < QUIET_MS) void now.warm?.() }, KEEP_WARM_MS)
+    setReady(false)
+    // Nobody is on the line yet, so there is nothing to write down.
+    now.mine.setPaused(true)
+    await now.warm()
+    if (closing.signal.aborted) throw new DOMException('Stopped', 'AbortError')
+    if (!now.ready) throw new Error(`The cloned voice could not start. ${reason}`)
+    now.mine.setPaused(false)
+    now.lastSpeech = Date.now()
+  }, [listen, setReady])
 
   const hear = useCallback((stream: MediaStream) => {
     if (!live.current) return
@@ -237,16 +260,16 @@ export function useAssistant() {
     now.speaker?.connect(now.context.destination)
   }, [])
 
-  /** The GPU is billed while it is on, so it only runs while someone is there. */
+  /** A GPU left alone too long has switched off, so it is started again before the candidate hears "connected". */
   const connected = useCallback((here: boolean) => {
     const now = live.current
     if (!now || Boolean(now.connected) === here) return
     now.connected = here
-    if (!here || !now.warm) return
     now.lastSpeech = Date.now()
-    setClone(state => state === 'ready' ? state : 'warming')
-    now.warm()
-  }, [])
+    if (!here || !now.warm || Date.now() - now.lastMade < COLD_MS) return
+    setReady(false)
+    void now.warm()
+  }, [setReady])
 
   const say = useCallback(async (text: string) => {
     const now = live.current
@@ -259,24 +282,6 @@ export function useAssistant() {
     await speak(id, text)
     if (!now.waiting.size) now.mine?.setPaused(false)
   }, [speak, update])
-
-  const hush = useCallback(() => {
-    const now = live.current
-    now?.waiting.forEach(prepared => prepared.cancel.abort())
-    now?.outgoing.stop()
-  }, [])
-
-  /** Chooses what the candidate hears when the recruiter talks. */
-  const talkCloned = useCallback((on: boolean) => {
-    const now = live.current
-    if (!now) return
-    now.cloned = on
-    now.mine?.setPaused(false)
-    if (now.mine) now.mine.quick = on
-    now.outgoing.hold(on)
-    setCloned(on)
-    setProblem('')
-  }, [])
 
   const close = useCallback(() => {
     const now = live.current
@@ -298,5 +303,5 @@ export function useAssistant() {
 
   useEffect(() => close, [close])
 
-  return { lines, ideas, thinking, voiceState, clone, problem, open, hear, mix, connected, cloned, talkCloned, say, hush, ask, close }
+  return { lines, ideas, thinking, voiceState, clone, problem, open, hear, mix, connected, say, hush, ask, close }
 }

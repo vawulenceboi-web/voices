@@ -20,7 +20,7 @@ export async function POST(request: Request) {
   if (error) return error
   if (data.status === 'COMPLETED' && data.output?.audio) return Response.json({ state: 'done', audio: data.output.audio })
   if (data.status === 'IN_QUEUE' || data.status === 'IN_PROGRESS') return Response.json({ state: 'starting', id: data.id })
-  return Response.json({ detail: 'The cloned voice failed. Use your microphone.' }, { status: 502 })
+  return Response.json({ detail: 'The cloned voice failed.' }, { status: 502 })
 }
 
 /** Drops work that was interrupted before it was spoken. */

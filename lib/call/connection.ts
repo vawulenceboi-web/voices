@@ -4,13 +4,15 @@ import { SERVER } from './service'
 // One side of a call. The host always makes the offer, so both sides never
 // negotiate at once. Outgoing sound is the microphone, or
 // nothing while the cloned voice is used, which travels as data instead. Incoming sound is only ever handed to the page.
-export type CallState = 'connecting' | 'waiting' | 'live' | 'reconnecting' | 'ended'
+export type CallState = 'preparing' | 'connecting' | 'waiting' | 'live' | 'reconnecting' | 'ended'
 
 type Events = {
   onState: (state: CallState) => void
   onRemote: (stream: MediaStream) => void
   /** A piece of the cloned voice arrived, or null to stop playing. */
   onClip?: (samples: Int16Array | null, rate: number) => void
+  /** The other side can now be heard, or not for a moment. */
+  onReady?: (ready: boolean) => void
   onError: (message: string) => void
   /** How the page is playing the call, for the logs. */
   playing?: () => string
@@ -62,7 +64,7 @@ export class Call {
   // Signals are handled strictly in order; each one may await.
   private queue = Promise.resolve()
 
-  constructor(private role: 'host' | 'guest', private token: string, private track: MediaStreamTrack | null, private events: Events) {
+  constructor(private role: 'host' | 'guest', private token: string, private track: MediaStreamTrack | null, private events: Events, private ready = true) {
     this.events.onState('connecting')
     this.open()
     document.addEventListener('visibilitychange', this.wake)
@@ -107,14 +109,22 @@ export class Call {
     if (this.channel?.readyState === 'open') this.channel.send(JSON.stringify({ stop: true }))
   }
 
+  /** Tells the candidate's page whether the cloned voice can be used. */
+  setReady(ready: boolean) {
+    this.ready = ready
+    if (this.channel?.readyState === 'open') this.channel.send(JSON.stringify({ ready }))
+  }
+
   private receive(channel: RTCDataChannel) {
     let rate = 0
     let data = new Uint8Array(0)
     let filled = 0
     channel.binaryType = 'arraybuffer'
+    channel.onopen = () => { if (channel === this.channel && this.role === 'host') this.setReady(this.ready) }
     channel.onmessage = ({ data: part }) => {
       if (typeof part === 'string') {
         const message = JSON.parse(part)
+        if (typeof message.ready === 'boolean') return this.events.onReady?.(message.ready)
         if (message.stop) { data = new Uint8Array(0); filled = 0; return this.events.onClip?.(null, 0) }
         // About three minutes of speech is far more than one piece.
         if (!(message.bytes > 0 && message.bytes < 10_000_000)) return
@@ -368,7 +378,8 @@ export class Call {
 export async function openMicrophone() {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      // Voice isolation is newer and stronger; browsers without it ignore it.
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: true } as MediaTrackConstraints,
     })
     return stream.getAudioTracks()[0]
   } catch {
