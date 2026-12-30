@@ -2,6 +2,7 @@
 
 Nothing is stored here. The caller sends the reference voice with every job.
 """
+import asyncio
 import base64
 import binascii
 import io
@@ -13,6 +14,8 @@ import time
 import soundfile as sf
 import torch
 from chatterbox.tts import ChatterboxTTS
+
+from session import run_call
 
 MAX_TEXT = 3000
 MAX_REFERENCE_BYTES = 6 * 1024 * 1024
@@ -67,6 +70,46 @@ def encode(audio, rate: int) -> tuple[bytes, str]:
     return out.getvalue(), "audio/mpeg"
 
 
+def learn(raw: bytes) -> str | None:
+    """Copies the voice for every sentence after this. Returns what is wrong, if anything."""
+    try:
+        info = sf.info(io.BytesIO(raw))
+    except Exception:
+        return "The voice recording could not be read."
+    if not 1 <= info.duration <= MAX_REFERENCE_SECONDS:
+        return f"The voice recording must be 1 to {MAX_REFERENCE_SECONDS} seconds long."
+    with tempfile.NamedTemporaryFile(suffix=".wav") as file:
+        file.write(raw)
+        file.flush()
+        model.prepare_conditionals(file.name)
+    return None
+
+
+def speak(text: str):
+    chunks = []
+    for piece in split_text(text):
+        if chunks:
+            chunks.append(torch.zeros(1, int(model.sr * PAUSE_SECONDS)))
+        chunks.append(model.generate(piece, cfg_weight=CFG_WEIGHT).cpu())
+    return torch.cat(chunks, dim=1).squeeze(0).numpy()
+
+
+def learn_for_call(raw: bytes):
+    problem = learn(raw)
+    if problem:
+        raise ValueError(problem)
+    # The first sentence is always slow, so nobody should be waiting for it.
+    speak("Ready.")
+
+
+async def serve(job):
+    """A clip, or a whole call."""
+    call = job["input"].get("call")
+    if not call:
+        return await asyncio.to_thread(handler, job)
+    return await run_call(call, learn_for_call, lambda text: encode(speak(text), model.sr)[0])
+
+
 def handler(job):
     data = job["input"]
     text = data.get("text")
@@ -85,24 +128,12 @@ def handler(job):
             return {"error": "The voice recording could not be read."}
         if not raw or len(raw) > MAX_REFERENCE_BYTES:
             return {"error": "Send a voice recording of up to 6 MB."}
-        try:
-            info = sf.info(io.BytesIO(raw))
-        except Exception:
-            return {"error": "The voice recording could not be read."}
-        if not 1 <= info.duration <= MAX_REFERENCE_SECONDS:
-            return {"error": f"The voice recording must be 1 to {MAX_REFERENCE_SECONDS} seconds long."}
-        with tempfile.NamedTemporaryFile(suffix=".wav") as file:
-            file.write(raw)
-            file.flush()
-            model.prepare_conditionals(file.name)
+        problem = learn(raw)
+        if problem:
+            return {"error": problem}
     learned = time.perf_counter()
 
-    chunks = []
-    for piece in split_text(text):
-        if chunks:
-            chunks.append(torch.zeros(1, int(model.sr * PAUSE_SECONDS)))
-        chunks.append(model.generate(piece, cfg_weight=CFG_WEIGHT).cpu())
-    audio = torch.cat(chunks, dim=1).squeeze(0).numpy()
+    audio = speak(text)
     body, content_type = encode(audio, model.sr)
     return {
         "audio": base64.b64encode(body).decode(),
@@ -122,4 +153,4 @@ BUILTIN = model.conds
 if __name__ == "__main__":
     import runpod
 
-    runpod.serverless.start({"handler": handler})
+    runpod.serverless.start({"handler": serve})

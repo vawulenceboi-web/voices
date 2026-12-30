@@ -18,5 +18,5 @@ ENV NUMBA_CACHE_DIR=/numba NUMBA_CPU_NAME=generic NUMBA_CPU_FEATURES=""
 COPY warm.py .
 RUN python warm.py && rm /tmp/warm.wav
 
-COPY handler.py check.py ./
+COPY handler.py session.py check.py ./
 CMD ["python", "handler.py"]
