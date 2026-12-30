@@ -12,12 +12,16 @@ const QUICK_LONG_END_FRAMES = 260 / FRAME_MS
 const PARTIAL_FRAMES = 1200 / FRAME_MS
 const FLOOR_FRAMES = 2400 / FRAME_MS
 const MAX_FRAMES = 25_000 / FRAME_MS
+// Someone waits to hear these words, whatever noise follows them.
+const QUICK_MAX_FRAMES = 12_000 / FRAME_MS
 const MIN_VOICED = 200 / FRAME_MS
 // How sure the voice finder must be, to start and to carry on.
 const VOICE_START = 0.6
 const VOICE_STAY = 0.3
 // Someone further from the microphone than its owner is quieter than this share of them.
 const FAR = 0.3
+// Sound this much quieter than the turn itself is someone else, or the end of it.
+const BEHIND = 0.2
 // After this many quiet turns in a row the owner has probably moved away.
 const FAR_TURNS = 3
 
@@ -39,6 +43,7 @@ export class Segmenter {
   private sincePartial = 0
   private levels: number[] = []
   private loudness: number[] = []
+  private peak = 0
   private owner = 0
   private far = 0
   speaking = false
@@ -52,7 +57,9 @@ export class Segmenter {
     for (const sample of frame) sum += sample * sample
     const level = Math.sqrt(sum / frame.length)
     // Once talking, softer sounds still count, so word endings are kept.
-    const talking = level > Math.max(0.006, this.floor * (this.speaking ? 2.5 : 4)) && voice > (this.speaking ? VOICE_STAY : VOICE_START)
+    // A voice in the background must not keep the owner's turn open.
+    const behind = this.nearOnly && this.speaking ? this.peak * BEHIND : 0
+    const talking = level > Math.max(0.006, behind, this.floor * (this.speaking ? 2.5 : 4)) && voice > (this.speaking ? VOICE_STAY : VOICE_START)
     if (!talking) this.floor += (level - this.floor) * 0.05
     // Speech always has gaps. If even the quietest moment of the last few seconds
     // is loud, that is the room, not a voice.
@@ -72,6 +79,7 @@ export class Segmenter {
       this.recent = []
       this.voiced = START_FRAMES
       this.loudness = [level]
+      this.peak = level
       this.quiet = this.sincePartial = 0
       this.events.onStart()
       return
@@ -80,8 +88,13 @@ export class Segmenter {
     this.frames.push(frame)
     this.sincePartial++
     this.quiet = talking ? 0 : this.quiet + 1
-    if (talking) { this.voiced++; this.loudness.push(level) }
-    if (this.frames.length >= MAX_FRAMES) return this.finish()
+    if (talking) {
+      this.voiced++
+      this.loudness.push(level)
+      // Follows the usual loudness, so one shout does not hide what comes next.
+      this.peak += (level - this.peak) * (level > this.peak ? 0.3 : 0.02)
+    }
+    if (this.frames.length >= (this.quick ? QUICK_MAX_FRAMES : MAX_FRAMES)) return this.finish()
     const end = !this.quick ? END_FRAMES : this.frames.length > QUICK_LONG_FRAMES ? QUICK_LONG_END_FRAMES : QUICK_END_FRAMES
     if (this.quiet >= end) return this.finish()
     if (this.quiet === PAUSE_FRAMES) return this.partial(true)

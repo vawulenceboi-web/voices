@@ -150,6 +150,7 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
       ready.current = on
       call.current?.setReady(on)
     },
+    times: times => call.current?.logTimes(times),
   }), [])
 
   /** A spare way to play the call, for phones that stay silent. */

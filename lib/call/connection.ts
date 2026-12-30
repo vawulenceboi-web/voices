@@ -1,4 +1,5 @@
 import { isPhone, sameDevice, sameNetwork } from './device'
+import type { Times } from './outgoing'
 import { SERVER } from './service'
 
 // One side of a call. The host always makes the offer, so both sides never
@@ -146,6 +147,9 @@ export class Call {
   }
 
   logSound() { if (this.peer) void this.report(this.peer) }
+
+  /** Where the time went for one sentence, in milliseconds. Never the words. */
+  logTimes(times: Times) { this.send({ type: 'report', state: 'spoken', ...times }) }
 
   /** Notices when nothing leaves this device, which iPhones can do without any error, and repairs it. */
   private checkSending(peer: RTCPeerConnection, before = -1, still = 0) {

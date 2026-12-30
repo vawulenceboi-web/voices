@@ -96,9 +96,13 @@ export function useAssistant() {
   }, [])
 
   /** Speaks a line that is already in the transcript. Lines wait for the one before. */
-  const speak = useCallback((id: string, text: string, samples?: Float32Array) => {
+  const speak = useCallback((id: string, text: string, samples?: Float32Array, took = { turn: 0, words: 0 }) => {
     const now = live.current!
     const prepared = samples ? now.outgoing.recorded(text, samples, SAMPLE_RATE) : now.outgoing.prepare(text)
+    const asked = performance.now()
+    let made = 0
+    prepared.made[0]?.then(() => { made = Math.round(performance.now() - asked) }, () => undefined)
+    prepared.started = () => now.voice.times({ ...took, voice: made, queue: Math.round(performance.now() - asked) + took.words })
     if (samples) now.queued.add(prepared)
     else now.waiting.add(prepared)
     const echo = { text, until: Infinity }
@@ -142,7 +146,7 @@ export function useAssistant() {
         id = line.id
         update(all => [...all.filter(item => item.text || item.live), line])
       },
-      onText: (text, state) => {
+      onText: (text, state, took) => {
         // A finished turn may arrive after the next one has begun.
         now.played = now.played.filter(item => item.until > Date.now())
         const mine = who === 'recruiter' && now.cloned
@@ -166,7 +170,7 @@ export function useAssistant() {
             return check.current(text)
           }
           update(all => all.map(line => line.id === target ? { ...line, cloned: true, live: true } : line))
-          void speak(target, text)
+          void speak(target, text, undefined, took)
         } else {
           update(all => all.filter(line => line.id !== target))
           setProblem(now.linesOnly ? 'The candidate did not hear that. Until a GPU is ready, they only hear prepared lines.' : 'The candidate did not hear that. Your cloned voice is coming back.')

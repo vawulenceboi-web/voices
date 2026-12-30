@@ -7,7 +7,7 @@ const SURE = 0.8
 
 type Events = {
   onStart: () => void
-  onText: (text: string, state: 'talking' | 'paused' | 'done') => void
+  onText: (text: string, state: 'talking' | 'paused' | 'done', took?: { turn: number; words: number }) => void
   onError: (message: string) => void
   /** Something was said, but not clearly enough to repeat. */
   onUnsure?: () => void
@@ -46,11 +46,13 @@ export class Ears {
         this.running = undefined
         const known = this.text
         const early = heard ? this.early : undefined
+        const ended = performance.now()
+        const turn = Math.round((audio?.length ?? 0) / 16)
         const result = !audio ? Promise.resolve('') : this.exact ? early ?? this.sure(audio) : transcribe(token, audio)
         result.catch(() => undefined)
         this.finals = this.finals.then(async () => {
           try {
-            events.onText(await result, 'done')
+            events.onText(await result, 'done', { turn, words: Math.round(performance.now() - ended) })
           } catch (error) {
             events.onText(this.exact ? '' : known, 'done')
             events.onError(error instanceof Error ? error.message : String(error))

@@ -286,6 +286,9 @@ live transcript, private reply suggestions, and typed replies in a cloned voice.
 - Suggestions are never spoken by themselves. The recruiter taps, edits or ignores.
 - On iPhones the recruiter's page plays the call through Web Audio, because Safari
   can go silent when an audio element and the transcript read the same sound.
+- Each sentence is logged as a `call report` with state `spoken`: milliseconds of
+  talking (`turn`), until it was text (`words`), until the GPU made it (`voice`), and
+  from the end of talking until it was sent (`queue`). Never the words.
 - The Worker logs a `call report` for each side (route, packets, sound level, how it
   is played). It holds no addresses or speech.
 - With a cloned voice, the link appears only once a GPU is ready, so the recruiter

@@ -3,6 +3,8 @@ import { pieces } from './pieces'
 
 export type VoiceState = 'idle' | 'preparing' | 'speaking'
 type Make = (text: string, signal: AbortSignal) => Promise<ArrayBuffer>
+/** Milliseconds: talking, turned into words, made by the GPU, and all of it until it was sent. */
+export type Times = { turn: number; words: number; voice: number; queue: number }
 /** The candidate's end of the cloned voice. */
 export type Voice = {
   /** Sends one piece, played after any piece before it. */
@@ -12,8 +14,10 @@ export type Voice = {
   hold: (on: boolean) => void
   /** Whether the candidate should see the call as connected. */
   ready: (on: boolean) => void
+  /** For the logs, to find out why a sentence was late. */
+  times: (times: Times) => void
 }
-export type Prepared = { parts: string[]; made: Promise<AudioBuffer>[]; cancel: AbortController }
+export type Prepared = { parts: string[]; made: Promise<AudioBuffer>[]; cancel: AbortController; started?: () => void }
 
 // The recruiter is told after this, rather than leaving the candidate in silence.
 // Words that arrive much later than they were said only confuse the other person.
@@ -104,7 +108,7 @@ export class Outgoing {
         if (index === 0) this.voice.hold(true)
         await this.voice.play(audio.getChannelData(0), audio.sampleRate)
         if (signal.aborted) break
-        if (index === 0) this.onState('speaking')
+        if (index === 0) { this.onState('speaking'); prepared.started?.() }
         const source = this.context.createBufferSource()
         source.buffer = audio
         source.connect(run.gain)
