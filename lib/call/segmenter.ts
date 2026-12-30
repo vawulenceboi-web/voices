@@ -5,6 +5,10 @@ const PREROLL = 15
 const START_FRAMES = 6
 const PAUSE_FRAMES = 360 / FRAME_MS
 const END_FRAMES = 800 / FRAME_MS
+const QUICK_END_FRAMES = 560 / FRAME_MS
+// In a long turn, a short breath is enough.
+const QUICK_LONG_FRAMES = 5000 / FRAME_MS
+const QUICK_LONG_END_FRAMES = 260 / FRAME_MS
 const PARTIAL_FRAMES = 1200 / FRAME_MS
 const FLOOR_FRAMES = 2400 / FRAME_MS
 const MAX_FRAMES = 25_000 / FRAME_MS
@@ -28,7 +32,8 @@ export class Segmenter {
   private levels: number[] = []
   speaking = false
 
-  constructor(private events: SegmentEvents) {}
+  /** `quick` ends turns sooner, for words that are about to be spoken again. */
+  constructor(private events: SegmentEvents, public quick = false) {}
 
   push(frame: Float32Array) {
     let sum = 0
@@ -64,7 +69,8 @@ export class Segmenter {
     this.quiet = talking ? 0 : this.quiet + 1
     if (talking) this.voiced++
     if (this.frames.length >= MAX_FRAMES) return this.finish()
-    if (this.quiet === END_FRAMES) return this.finish()
+    const end = !this.quick ? END_FRAMES : this.frames.length > QUICK_LONG_FRAMES ? QUICK_LONG_END_FRAMES : QUICK_END_FRAMES
+    if (this.quiet >= end) return this.finish()
     if (this.quiet === PAUSE_FRAMES) return this.partial(true)
     if (this.sincePartial >= PARTIAL_FRAMES && !this.quiet) this.partial(false)
   }

@@ -61,6 +61,8 @@ export class Ears {
     }
   }
 
+  set quick(quick: boolean) { this.segmenter.quick = quick }
+
   setPaused(paused: boolean) {
     if (paused && !this.paused) this.segmenter.flush()
     this.paused = paused

@@ -1130,3 +1130,11 @@ a[aria-disabled='true'] {
 .document-name span { overflow: hidden; flex: 1; text-overflow: ellipsis; white-space: nowrap; }
 .document-name button { display: grid; width: 44px; height: 44px; place-items: center; border: 0; background: none; cursor: pointer; }
 .call-field .phone-note, .call-field .phone-error { font-weight: 400; }
+
+/* Fixed sizes, so new words and new replies never move the buttons. */
+.call-live .call-lines { height: 40vh; }
+.call-idea p { min-height: 4.2em; }
+
+@media (max-width: 760px) {
+  .call-live .call-lines { height: 32vh; }
+}

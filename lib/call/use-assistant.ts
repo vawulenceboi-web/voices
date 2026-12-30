@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Ears } from './ears'
-import { Outgoing, SpeechError, type VoiceState } from './outgoing'
+import { isEcho } from './echo'
+import { Outgoing, SpeechError, type Prepared, type Voice, type VoiceState } from './outgoing'
 import { suggest, type Brief, type Turn } from './service'
 
 export type Line = Turn & { id: string; live?: boolean; cloned?: boolean }
@@ -15,6 +16,8 @@ const RETRY_MS = 3000
 const QUIET_MS = 10 * 60_000
 // A quick "mm-hm" should not cut a reply off; real talking should.
 const INTERRUPT_MS = 450
+// How long after it was played a speaker can still be heard as someone talking.
+const ECHO_MS = 4000
 const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
   const timer = setTimeout(resolve, ms)
   signal.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Stopped', 'AbortError')) }, { once: true })
@@ -27,6 +30,8 @@ export function useAssistant() {
   const [thinking, setThinking] = useState(false)
   const [voiceState, setVoiceState] = useState<VoiceState>('idle')
   const [clone, setClone] = useState<CloneState>('off')
+  /** Whether the recruiter's own talking is spoken in the cloned voice. */
+  const [cloned, setCloned] = useState(false)
   const [problem, setProblem] = useState('')
   const transcript = useRef<Line[]>([])
   const live = useRef<{
@@ -43,6 +48,11 @@ export function useAssistant() {
     warming?: ReturnType<typeof setInterval>
     connected?: boolean
     lastSpeech: number
+    cloned: boolean
+    ready?: boolean
+    waiting: Set<Prepared>
+    turn: Promise<void>
+    played: { text: string; until: number }[]
   } | null>(null)
   const asking = useRef<{ stop: AbortController; about: string } | null>(null)
 
@@ -62,7 +72,10 @@ export function useAssistant() {
     const mine = asking.current = { stop: new AbortController(), about }
     setThinking(true)
     try {
-      await suggest(now.token, now.brief, turns, text => { if (asking.current === mine) setIdeas(text) }, mine.stop.signal)
+      let fresh: string[] = []
+      // Old replies stay in place until new ones take over, so nothing jumps.
+      await suggest(now.token, now.brief, turns, text => { fresh = text; if (asking.current === mine) setIdeas(old => [...text, ...old.slice(text.length)]) }, mine.stop.signal)
+      if (asking.current === mine && fresh.length) setIdeas(fresh)
       if (asking.current === mine) setProblem('')
     } catch (error) {
       if (!mine.stop.signal.aborted) setProblem(error instanceof Error ? error.message : String(error))
@@ -71,6 +84,28 @@ export function useAssistant() {
       if (!asking.current || asking.current === mine) setThinking(false)
     }
   }, [])
+
+  /** Speaks a line that is already in the transcript. Lines wait for the one before. */
+  const speak = useCallback((id: string, text: string) => {
+    const now = live.current!
+    const prepared = now.outgoing.prepare(text)
+    const echo = { text, until: Infinity }
+    now.waiting.add(prepared)
+    now.played.push(echo)
+    const settle = (heard: string) => update(all => all.flatMap(line => line.id !== id ? [line] : heard ? [{ ...line, text: heard, live: false }] : []))
+    return now.turn = now.turn.then(async () => {
+      try {
+        // Keep only what was really said, so the next suggestions make sense.
+        settle(await now.outgoing.speak(prepared))
+      } catch (error) {
+        settle(error instanceof SpeechError ? error.heard : '')
+        setProblem(error instanceof Error ? error.message : String(error))
+      } finally {
+        now.waiting.delete(prepared)
+        echo.until = Date.now() + ECHO_MS
+      }
+    })
+  }, [update])
 
   const listen = useCallback((who: Turn['who'], stream: MediaStream) => {
     const now = live.current!
@@ -82,21 +117,37 @@ export function useAssistant() {
         id = line.id
         update(all => [...all.filter(item => item.text || item.live), line])
         if (who === 'candidate') {
-          setTimeout(() => { if (now.theirs?.speaking && now.outgoing.speaking) now.outgoing.stop() }, INTERRUPT_MS)
+          setTimeout(() => { if (!now.cloned && now.theirs?.speaking && now.outgoing.speaking) now.outgoing.stop() }, INTERRUPT_MS)
         }
       },
       onText: (text, state) => {
         // A finished turn may arrive after the next one has begun.
-        const target = state === 'done' ? transcript.current.find(line => line.who === who && line.live)?.id : id
+        now.played = now.played.filter(item => item.until > Date.now())
+        const mine = who === 'recruiter' && now.cloned
+        // Said again, an echo would loop, so the recruiter's side is stricter.
+        const echo = text && (isEcho(text, now.played.map(item => item.text), mine)
+          // The candidate, heard by an open microphone.
+          || (mine && isEcho(text, transcript.current.filter(line => line.who === 'candidate' && line.text).slice(-2).map(line => line.text))))
+        if (echo) text = ''
+        const target = state === 'done' ? transcript.current.find(line => line.who === who && line.live && !line.cloned)?.id : id
         update(all => all.flatMap(line => line.id !== target ? [line] : state === 'done' && !text ? [] : [{ ...line, text: text || line.text, live: state !== 'done' }]))
         if (who === 'candidate' && text && state !== 'talking') void ask()
+        if (who !== 'recruiter' || !now.cloned || state !== 'done' || !text || !target) return
+        if (now.ready) {
+          setProblem('')
+          update(all => all.map(line => line.id === target ? { ...line, cloned: true, live: true } : line))
+          void speak(target, text)
+        } else {
+          update(all => all.filter(line => line.id !== target))
+          setProblem('The candidate did not hear that. Your cloned voice is not ready yet.')
+        }
       },
       onError: setProblem,
     })
-  }, [ask, update])
+  }, [ask, speak, update])
 
   /** Builds the outgoing sound. Must run inside the tap that starts the call. */
-  const open = useCallback(async (microphone: MediaStreamTrack, token: string, brief: Brief, passcode: string, voice: string | undefined, send: (track?: MediaStreamTrack) => Promise<void>) => {
+  const open = useCallback(async (microphone: MediaStreamTrack, token: string, brief: Brief, passcode: string, voice: string | undefined, line: Voice) => {
     const context = new AudioContext()
     // Another app or a locked screen can pause the sound; any return restarts it.
     const wake = () => { if (context.state !== 'running' && context.state !== 'closed') void context.resume().catch(() => undefined) }
@@ -133,13 +184,16 @@ export function useAssistant() {
       }
       return Uint8Array.from(atob(data.audio), character => character.charCodeAt(0)).buffer
     }
-    const outgoing = new Outgoing(context, send, make, setVoiceState)
+    const outgoing = new Outgoing(context, line, make, setVoiceState)
     transcript.current = []
     setLines([])
     setIdeas([])
     setProblem('')
-    const now = live.current = { context, token, brief, outgoing, make, closing, lastSpeech: Date.now() } as NonNullable<typeof live.current>
+    const now = live.current = { context, token, brief, outgoing, make, closing, lastSpeech: Date.now(), cloned: Boolean(voice), waiting: new Set(), turn: Promise.resolve(), played: [] } as NonNullable<typeof live.current>
     now.mine = listen('recruiter', new MediaStream([microphone]))
+    now.mine.quick = now.cloned
+    outgoing.hold(now.cloned)
+    setCloned(now.cloned)
     if (voice) {
       let checking = false
       const check = async () => {
@@ -147,10 +201,11 @@ export function useAssistant() {
         for (let failures = 0; !closing.signal.aborted; ) {
           try {
             await make('Ready.', closing.signal)
+            now.ready = true
             return setClone('ready')
           } catch {
             if (closing.signal.aborted) return
-            if (++failures > RETRIES) return setClone('failed')
+            if (++failures > RETRIES) { now.ready = false; return setClone('failed') }
             if (failures > 1) setClone('warming')
             await wait(RETRY_MS, closing.signal).catch(() => undefined)
           }
@@ -198,23 +253,30 @@ export function useAssistant() {
     if (!now || !text.trim()) return
     setProblem('')
     // The microphone would pick the clone up from the speaker.
-    now.mine?.setPaused(true)
+    if (!now.cloned) now.mine?.setPaused(true)
     const id = crypto.randomUUID()
-    try {
-      update(all => [...all, { id, who: 'recruiter', text: text.trim(), cloned: true, live: true }])
-      const heard = await now.outgoing.speak(text)
-      // Keep only what was really said, so the next suggestions make sense.
-      update(all => all.flatMap(line => line.id !== id ? [line] : heard ? [{ ...line, text: heard, live: false }] : []))
-    } catch (error) {
-      const heard = error instanceof SpeechError ? error.heard : ''
-      update(all => all.flatMap(line => line.id !== id ? [line] : heard ? [{ ...line, text: heard, live: false }] : []))
-      setProblem(error instanceof Error ? error.message : String(error))
-    } finally {
-      if (!now.outgoing.speaking) now.mine?.setPaused(false)
-    }
-  }, [update])
+    update(all => [...all, { id, who: 'recruiter', text: text.trim(), cloned: true, live: true }])
+    await speak(id, text)
+    if (!now.waiting.size) now.mine?.setPaused(false)
+  }, [speak, update])
 
-  const hush = useCallback(() => live.current?.outgoing.stop(), [])
+  const hush = useCallback(() => {
+    const now = live.current
+    now?.waiting.forEach(prepared => prepared.cancel.abort())
+    now?.outgoing.stop()
+  }, [])
+
+  /** Chooses what the candidate hears when the recruiter talks. */
+  const talkCloned = useCallback((on: boolean) => {
+    const now = live.current
+    if (!now) return
+    now.cloned = on
+    now.mine?.setPaused(false)
+    if (now.mine) now.mine.quick = on
+    now.outgoing.hold(on)
+    setCloned(on)
+    setProblem('')
+  }, [])
 
   const close = useCallback(() => {
     const now = live.current
@@ -223,6 +285,7 @@ export function useAssistant() {
     asking.current = null
     if (!now) return
     now.closing.abort()
+    now.waiting.forEach(prepared => prepared.cancel.abort())
     now.outgoing.stop()
     clearInterval(now.warming)
     now.mine?.close()
@@ -235,5 +298,5 @@ export function useAssistant() {
 
   useEffect(() => close, [close])
 
-  return { lines, ideas, thinking, voiceState, clone, problem, open, hear, mix, connected, say, hush, ask, close }
+  return { lines, ideas, thinking, voiceState, clone, problem, open, hear, mix, connected, cloned, talkCloned, say, hush, ask, close }
 }

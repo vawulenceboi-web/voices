@@ -1,7 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ClipPlayer } from './clip-player'
 import { Call, openMicrophone, type CallState } from './connection'
+import type { Voice } from './outgoing'
 
 type Hooks = {
   onMicrophone?: (microphone: MediaStreamTrack) => void | Promise<void>
@@ -23,6 +25,8 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
   const speaker = useRef<HTMLAudioElement>(null)
   const awake = useRef<WakeLockSentinel | null>(null)
   const playing = useRef('nothing')
+  const clips = useRef<ClipPlayer | null>(null)
+  const held = useRef(false)
 
   /** A locked screen pauses the page and drops the call. */
   const stayAwake = useCallback(async () => {
@@ -40,6 +44,8 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     microphone.current = null
     if (speaker.current) { speaker.current.srcObject = null; speaker.current.muted = false }
     playing.current = 'nothing'
+    clips.current?.close()
+    clips.current = null
     latest.current.onEnd?.()
   }, [])
 
@@ -49,6 +55,9 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     setState('connecting')
     // Starting playback inside the tap lets iPhones play the call later.
     void speaker.current?.play().catch(() => undefined)
+    clips.current?.close()
+    clips.current = role === 'guest' ? new ClipPlayer() : null
+    held.current = false
     try {
       microphone.current = await openMicrophone()
       await latest.current.onMicrophone?.(microphone.current)
@@ -59,7 +68,8 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
       return
     }
     void stayAwake()
-    call.current = new Call(role, token, microphone.current, {
+    call.current = new Call(role, token, held.current ? null : microphone.current, {
+      onClip: (samples, rate) => samples ? clips.current?.play(samples, rate) : clips.current?.stop(),
       onState: next => { setState(next); if (next === 'ended') stop() },
       onError: setError,
       playing: () => playing.current === 'element' && speaker.current?.paused ? 'paused' : playing.current,
@@ -80,11 +90,15 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     setMuted(!microphone.current.enabled)
   }, [])
 
-  /** Sends something other than the microphone until called without a track. */
-  const send = useCallback(async (track?: MediaStreamTrack) => {
-    const next = track ?? microphone.current
-    if (next) await call.current?.setOutgoing(next)
-  }, [])
+  /** How the cloned voice reaches the other side. */
+  const voice = useMemo<Voice>(() => ({
+    play: async (samples, rate) => { await call.current?.playThere(samples, rate) },
+    stop: () => call.current?.stopThere(),
+    hold: on => {
+      held.current = on
+      void call.current?.setOutgoing(on ? null : microphone.current)
+    },
+  }), [])
 
   /** A spare way to play the call, for phones that stay silent. */
   const switchSound = useCallback(() => {
@@ -109,7 +123,7 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     return () => { document.removeEventListener('click', resume); document.removeEventListener('visibilitychange', back); leave() }
   }, [stayAwake])
 
-  return { state, muted, error, start, end, toggleMute, send, switchSound, speaker }
+  return { state, muted, error, start, end, toggleMute, voice, switchSound, speaker }
 }
 
 export const STATE_TEXT: Record<CallState | 'idle', string> = {

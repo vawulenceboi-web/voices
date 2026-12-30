@@ -2,10 +2,20 @@ import { changePace, loadPace } from '@/lib/pace'
 import { pieces } from './pieces'
 
 export type VoiceState = 'idle' | 'preparing' | 'speaking'
-// The microphone comes back after this, rather than leaving the candidate in silence.
+type Make = (text: string, signal: AbortSignal) => Promise<ArrayBuffer>
+/** The candidate's end of the cloned voice. */
+export type Voice = {
+  /** Sends one piece, played after any piece before it. */
+  play: (samples: Float32Array, rate: number) => Promise<void>
+  stop: () => void
+  /** Keeps the microphone away from the candidate. */
+  hold: (on: boolean) => void
+}
+export type Prepared = { parts: string[]; made: Promise<AudioBuffer>[]; cancel: AbortController }
+
+// The recruiter is told after this, rather than leaving the candidate in silence.
 const FIRST_PIECE_MS = 20_000
 const NEXT_PIECE_MS = 8_000
-type Make = (text: string, signal: AbortSignal) => Promise<ArrayBuffer>
 
 /** The clone stopped part way; `heard` is what the candidate got. */
 export class SpeechError extends Error {
@@ -15,23 +25,22 @@ export class SpeechError extends Error {
 const inTime = <T,>(work: Promise<T>, ms: number) => {
   let timer: ReturnType<typeof setTimeout>
   return Promise.race([work, new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('The cloned voice is taking too long. Use your microphone.')), ms)
+    timer = setTimeout(() => reject(new Error('The cloned voice is taking too long. Use your real voice.')), ms)
   })]).finally(() => clearTimeout(timer))
 }
 
 /**
- * Typed text in the cloned voice (Chatterbox is text to speech). It takes the
- * microphone's place only while it speaks: iPhones can fall silent when a live
- * microphone is sent through Web Audio. The candidate's own sound never enters
- * this graph. Live voice conversion would be another source feeding "out".
+ * Text in the cloned voice (Chatterbox is text to speech). It is sent as data
+ * and played by the candidate's page: iPhones can send nothing at all from a
+ * Web Audio track. The same pieces run here silently, to know what was heard.
  */
 export class Outgoing {
-  private out: MediaStreamAudioDestinationNode
   private monitor: GainNode
   private current?: { cancel: AbortController; gain: GainNode; sources: AudioBufferSourceNode[] }
+  /** Talking in the cloned voice: the microphone is never sent. */
+  private held = false
 
-  constructor(private context: AudioContext, private send: (track?: MediaStreamTrack) => Promise<void>, private make: Make, private onState: (state: VoiceState) => void) {
-    this.out = context.createMediaStreamDestination()
+  constructor(private context: AudioContext, private voice: Voice, private make: Make, private onState: (state: VoiceState) => void) {
     // Lets the recruiter hear the clone too, quietly.
     this.monitor = context.createGain()
     this.monitor.gain.value = 0.4
@@ -40,41 +49,55 @@ export class Outgoing {
 
   get speaking() { return Boolean(this.current) }
 
+  hold(on: boolean) {
+    this.held = on
+    // The open microphone would hear it and say it again.
+    this.monitor.gain.value = on ? 0 : 0.4
+    if (on || !this.current) this.voice.hold(on)
+  }
+
+  /** Starts making a reply, which can be while another is still being spoken. */
+  prepare(text: string): Prepared {
+    const prepared: Prepared = { parts: pieces(text), made: [], cancel: new AbortController() }
+    this.request(prepared)
+    return prepared
+  }
+
+  private request({ parts, made, cancel }: Prepared) {
+    const pace = loadPace()
+    const audio = this.make(parts[made.length], cancel.signal).then(data => this.context.decodeAudioData(data)).then(sound => this.atPace(sound, pace))
+    audio.catch(() => undefined)
+    made.push(audio)
+  }
+
   /** Resolves with the text the candidate actually heard. */
-  async speak(text: string) {
+  async speak(prepared: Prepared) {
     this.stop()
-    const parts = pieces(text)
-    const run = this.current = { cancel: new AbortController(), gain: this.context.createGain(), sources: [] as AudioBufferSourceNode[] }
-    const { signal } = run.cancel
-    run.gain.connect(this.out)
+    const { parts, made, cancel } = prepared
+    const { signal } = cancel
+    if (signal.aborted) return ''
+    const run = this.current = { cancel, gain: this.context.createGain(), sources: [] as AudioBufferSourceNode[] }
     run.gain.connect(this.monitor)
     this.onState('preparing')
     const heard: string[] = []
-    const pace = loadPace()
     let next = 0
-    const request = (index: number) => {
-      const audio = this.make(parts[index], signal).then(data => this.context.decodeAudioData(data)).then(sound => this.atPace(sound, pace))
-      audio.catch(() => undefined)
-      return audio
-    }
-    const waiting = parts.slice(0, 2).map((_, index) => request(index))
+    while (made.length < Math.min(2, parts.length)) this.request(prepared)
     const ends: Promise<void>[] = []
     try {
       for (let index = 0; index < parts.length; index++) {
         // Later pieces are made while the one before is still playing.
         const playing = Math.max(0, next - this.context.currentTime) * 1000
-        const audio = await inTime(waiting[index], index ? playing + NEXT_PIECE_MS : FIRST_PIECE_MS)
+        const audio = await inTime(made[index], index ? playing + NEXT_PIECE_MS : FIRST_PIECE_MS)
         if (signal.aborted) break
-        if (index + 2 < parts.length) waiting.push(request(index + 2))
-        if (index === 0) {
-          await this.send(this.out.stream.getAudioTracks()[0])
-          if (signal.aborted) break
-          this.onState('speaking')
-        }
+        if (index + 2 < parts.length) this.request(prepared)
+        if (index === 0) this.voice.hold(true)
+        await this.voice.play(audio.getChannelData(0), audio.sampleRate)
+        if (signal.aborted) break
+        if (index === 0) this.onState('speaking')
         const source = this.context.createBufferSource()
         source.buffer = audio
         source.connect(run.gain)
-        const at = Math.max(this.context.currentTime + 0.08, next)
+        const at = Math.max(this.context.currentTime + 0.05, next)
         source.start(at)
         next = at + audio.duration
         run.sources.push(source)
@@ -117,6 +140,7 @@ export class Outgoing {
     const run = this.current
     if (!run) return
     run.cancel.abort()
+    this.voice.stop()
     run.gain.gain.setTargetAtTime(0, this.context.currentTime, 0.015)
     run.sources.forEach(source => { try { source.stop(this.context.currentTime + 0.1) } catch { /* already over */ } })
     this.finish(run)
@@ -127,7 +151,7 @@ export class Outgoing {
     setTimeout(() => {
       run.gain.disconnect()
       // A new reply may already be speaking.
-      if (!this.current?.sources.length) void this.send()
+      if (!this.current && !this.held) this.voice.hold(false)
     }, 200)
     this.onState('idle')
   }

@@ -2,13 +2,15 @@ import { isPhone, sameDevice, sameNetwork } from './device'
 import { SERVER } from './service'
 
 // One side of a call. The host always makes the offer, so both sides never
-// negotiate at once. Outgoing sound is a replaceable track: the microphone now,
-// the cloned voice while it speaks. Incoming sound is only ever handed to the page.
+// negotiate at once. Outgoing sound is the microphone, or
+// nothing while the cloned voice is used, which travels as data instead. Incoming sound is only ever handed to the page.
 export type CallState = 'connecting' | 'waiting' | 'live' | 'reconnecting' | 'ended'
 
 type Events = {
   onState: (state: CallState) => void
   onRemote: (stream: MediaStream) => void
+  /** A piece of the cloned voice arrived, or null to stop playing. */
+  onClip?: (samples: Int16Array | null, rate: number) => void
   onError: (message: string) => void
   /** How the page is playing the call, for the logs. */
   playing?: () => string
@@ -30,6 +32,8 @@ const LOST_AFTER_MS = 4000
 const RETRY_MS = 8000
 const SLOW_MS = 20_000
 const SOUND_CHECK_MS = 6000
+const CHUNK = 16_000
+const QUEUED = 256_000
 const SENDING_MS = 2000
 const UNHEARD_TEXT = 'The other person is not getting your sound. End the call, reload this page and start again.'
 const SAME_TEXT = 'Both sides of this call are on the same phone. A phone only runs one of them at a time, so open the link on a second phone or a computer.'
@@ -40,6 +44,7 @@ export class Call {
   private client = crypto.randomUUID()
   private socket?: WebSocket
   private peer?: RTCPeerConnection
+  private channel?: RTCDataChannel
   private peerId = ''
   private otherClient = ''
   private ice: RTCIceServer[] = []
@@ -51,12 +56,13 @@ export class Call {
   private here = false
   private greeting = 0
   private repairs = 0
+  private stops = 0
   private timers = new Set<ReturnType<typeof setTimeout>>()
   private heartbeat?: ReturnType<typeof setInterval>
   // Signals are handled strictly in order; each one may await.
   private queue = Promise.resolve()
 
-  constructor(private role: 'host' | 'guest', private token: string, private track: MediaStreamTrack, private events: Events) {
+  constructor(private role: 'host' | 'guest', private token: string, private track: MediaStreamTrack | null, private events: Events) {
     this.events.onState('connecting')
     this.open()
     document.addEventListener('visibilitychange', this.wake)
@@ -72,10 +78,58 @@ export class Call {
     old?.close()
   }
 
-  /** Swaps what the other side hears without reconnecting. */
-  async setOutgoing(track: MediaStreamTrack) {
+  /** Swaps what the other side hears without reconnecting. Null sends nothing. */
+  async setOutgoing(track: MediaStreamTrack | null) {
+    if (track === this.track) return
     this.track = track
     await this.peer?.getSenders()[0]?.replaceTrack(track)
+  }
+
+  /** Sends a piece of the cloned voice. */
+  async playThere(samples: Float32Array, rate: number) {
+    const channel = this.channel
+    if (channel?.readyState !== 'open') throw new Error('The candidate is not connected.')
+    const data = Int16Array.from(samples, sample => Math.max(-1, Math.min(1, sample)) * 32767)
+    const { stops } = this
+    channel.send(JSON.stringify({ rate, bytes: data.byteLength }))
+    for (let at = 0; at < data.byteLength; at += CHUNK) {
+      while (channel.bufferedAmount > QUEUED) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        if (stops !== this.stops) return
+        if (channel.readyState !== 'open') throw new Error('The candidate is not connected.')
+      }
+      channel.send(data.buffer.slice(at, at + CHUNK))
+    }
+  }
+
+  stopThere() {
+    this.stops++
+    if (this.channel?.readyState === 'open') this.channel.send(JSON.stringify({ stop: true }))
+  }
+
+  private receive(channel: RTCDataChannel) {
+    let rate = 0
+    let data = new Uint8Array(0)
+    let filled = 0
+    channel.binaryType = 'arraybuffer'
+    channel.onmessage = ({ data: part }) => {
+      if (typeof part === 'string') {
+        const message = JSON.parse(part)
+        if (message.stop) { data = new Uint8Array(0); filled = 0; return this.events.onClip?.(null, 0) }
+        // About three minutes of speech is far more than one piece.
+        if (!(message.bytes > 0 && message.bytes < 10_000_000)) return
+        rate = message.rate
+        data = new Uint8Array(message.bytes)
+        filled = 0
+        return
+      }
+      const bytes = new Uint8Array(part as ArrayBuffer)
+      // Left over from a piece that was stopped.
+      if (filled + bytes.length > data.length) return
+      data.set(bytes, filled)
+      filled += bytes.length
+      if (filled === data.length) this.events.onClip?.(new Int16Array(data.buffer), rate)
+    }
   }
 
   logSound() { if (this.peer) void this.report(this.peer) }
@@ -87,7 +141,7 @@ export class Call {
       let packets = 0
       ;(await peer.getStats().catch(() => new Map()) as RTCStatsReport).forEach(stat => { if (stat.type === 'outbound-rtp') packets = stat.packetsSent })
       if (peer !== this.peer) return
-      const stuck = this.connected && this.track.enabled && packets === before
+      const stuck = this.connected && this.track?.enabled && packets === before
       if (!stuck) {
         if (still > 1 && packets > before) this.events.onError('')
         return this.checkSending(peer, packets)
@@ -182,7 +236,7 @@ export class Call {
         if (this.role !== 'guest') break
         this.create(signal.id!)
         await this.peer!.setRemoteDescription({ type: 'offer', sdp: signal.sdp })
-        this.peer!.addTrack(this.track)
+        if (this.track) this.peer!.addTrack(this.track)
         await this.flush()
         await this.peer!.setLocalDescription()
         this.send({ type: 'answer', id: this.peerId, sdp: this.peer!.localDescription!.sdp })
@@ -234,6 +288,8 @@ export class Call {
     this.peer?.close()
     const peer = new RTCPeerConnection({ iceServers: this.ice })
     this.peer = peer
+    this.channel = peer.createDataChannel('voice', { negotiated: true, id: 0 })
+    this.receive(this.channel)
     this.peerId = id
     this.events.onState(this.wasLive ? 'reconnecting' : 'connecting')
     peer.onicecandidate = ({ candidate }) => { if (candidate) this.send({ type: 'candidate', id, candidate: candidate.toJSON() }) }
@@ -244,8 +300,13 @@ export class Call {
         this.wasLive = true
         clearTimeout(this.slow)
         this.slow = undefined
-        this.events.onError(this.onOnePhone() ? SAME_TEXT : sameNetwork(this.peer?.localDescription?.sdp, this.peer?.remoteDescription?.sdp) ? NEAR_TEXT : '')
-        this.later(() => { if (peer === this.peer) void this.report(peer) }, SOUND_CHECK_MS)
+        this.events.onError(this.place())
+        this.later(() => {
+          if (peer !== this.peer) return
+          void this.report(peer)
+          // The addresses may not all have been known at first.
+          if (this.connected && this.place()) this.events.onError(this.place())
+        }, SOUND_CHECK_MS)
         this.checkSending(peer)
         this.events.onState('live')
       } else if (peer.connectionState === 'disconnected' || peer.connectionState === 'failed') {
@@ -254,6 +315,12 @@ export class Call {
         this.later(() => { if (peer === this.peer && !this.connected) void this.recover() }, LOST_AFTER_MS)
       }
     }
+  }
+
+  /** A warning if the two devices are too close together to work well. */
+  private place() {
+    if (this.onOnePhone()) return SAME_TEXT
+    return sameNetwork(this.peer?.localDescription?.sdp, this.peer?.remoteDescription?.sdp) ? NEAR_TEXT : ''
   }
 
   private onOnePhone() {
@@ -277,7 +344,7 @@ export class Call {
     this.send({
       type: 'report', state, mine: kinds(localDescription?.sdp), theirs: kinds(remoteDescription?.sdp),
       same: sameDevice(localDescription?.sdp, remoteDescription?.sdp), hidden: document.hidden,
-      packets, out, near: sameNetwork(localDescription?.sdp, remoteDescription?.sdp), track: `${this.track.readyState}${this.track.muted ? ' muted' : ''}${this.track.enabled ? '' : ' off'}`, heard: Number(heard || 0).toFixed(5), sent: Number(sent || 0).toFixed(5), playing: this.events.playing?.(),
+      packets, out, near: sameNetwork(localDescription?.sdp, remoteDescription?.sdp), track: this.track ? `${this.track.readyState}${this.track.muted ? ' muted' : ''}${this.track.enabled ? '' : ' off'}` : 'clone', heard: Number(heard || 0).toFixed(5), sent: Number(sent || 0).toFixed(5), playing: this.events.playing?.(),
     })
   }
 
@@ -290,7 +357,7 @@ export class Call {
   private async offer() {
     this.create(crypto.randomUUID())
     const id = this.peerId
-    this.peer!.addTrack(this.track)
+    this.peer!.addTransceiver(this.track ?? 'audio', { direction: 'sendrecv' })
     await this.peer!.setLocalDescription()
     this.send({ type: 'offer', id, sdp: this.peer!.localDescription!.sdp })
     // The offer may be lost while the other side is offline.

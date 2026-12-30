@@ -39,7 +39,7 @@ export default function HostCall() {
   const assistant = useAssistant()
   const begun = useRef({ token: '', voice: undefined as string | undefined })
   const call = useCall('host', {
-    onMicrophone: microphone => assistant.open(microphone, begun.current.token, brief, passcode || '', begun.current.voice, call.send),
+    onMicrophone: microphone => assistant.open(microphone, begun.current.token, brief, passcode || '', begun.current.voice, call.voice),
     onRemote: assistant.hear,
     mix: assistant.mix,
     onEnd: assistant.close,
@@ -50,7 +50,7 @@ export default function HostCall() {
   const { connected } = assistant
   useEffect(() => connected(call.state === 'live'), [connected, call.state])
   const canSpeak = call.state === 'live' && assistant.clone === 'ready'
-  const bottom = useRef<HTMLDivElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     setPace(loadPace())
@@ -68,7 +68,8 @@ export default function HostCall() {
       if (list.some(voice => voice.id === last)) setVoiceId(last)
     }).catch(() => undefined)
   }, [])
-  useEffect(() => { bottom.current?.scrollIntoView({ block: 'nearest' }) }, [assistant.lines])
+  // Only the transcript scrolls. Moving the page would pull the replies away.
+  useEffect(() => { if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight }, [assistant.lines])
 
   const edit = (key: keyof Brief, value: string) => {
     const next = { ...brief, [key]: value }
@@ -149,7 +150,7 @@ export default function HostCall() {
                 <>
                   <VoicePreview key={chosen.id} voice={chosen} wide />
                   <PacePicker pace={pace} onChange={setPace} />
-                  <p className="phone-note">When you talk, the candidate hears your real voice. This cloned voice is only used for replies you tap or type. The GPU is billed from when the candidate joins until about 3 minutes after the call.</p>
+                  <p className="phone-note">What you say is turned into text and spoken again in this voice, so the candidate hears it a few seconds later. You can switch to your real voice during the call. The GPU is billed from when the candidate joins until about 3 minutes after the call.</p>
                   <label className="phone-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />This is my voice, or I have permission to use it on calls</label>
                 </>
               )}
@@ -171,19 +172,29 @@ export default function HostCall() {
                 <button className="secondary-button" type="button" onClick={() => void copy('invite', invite)}><Copy size={16} />{copied === 'invite' ? 'Copied' : 'Copy invite link'}</button>
               </section>
             )}
+            {assistant.clone !== 'off' && (
+              <section className="studio-section call-talk">
+                <h2>When you talk, they hear</h2>
+                <div className="app-tabs" role="radiogroup" aria-label="When you talk, they hear">
+                  <button type="button" role="radio" aria-checked={assistant.cloned} onClick={() => assistant.talkCloned(true)}>Cloned voice</button>
+                  <button type="button" role="radio" aria-checked={!assistant.cloned} onClick={() => assistant.talkCloned(false)}>My real voice</button>
+                </div>
+                <p className="phone-note" aria-live="polite">{!assistant.cloned ? 'They hear your microphone directly.' : assistant.clone === 'ready' ? 'Say one or two sentences, then pause. They hear your cloned voice a few seconds later.' : 'They cannot hear you yet. Your cloned voice is getting ready. Tap My real voice to talk now.'}</p>
+              </section>
+            )}
             <div className="call-grid">
               <section className="studio-section call-transcript" aria-label="Transcript">
                 <h2>Transcript</h2>
-                <div className="call-lines">
+                <div className="call-lines" ref={scroller}>
                   {!assistant.lines.length && <p className="phone-note">What you both say will appear here.</p>}
                   {assistant.lines.map(line => (
                     <p key={line.id} className={`call-line ${line.who}${line.cloned ? ' cloned' : ''}${line.live ? ' live' : ''}`}>
                       <b>{line.who === 'candidate' ? 'Candidate' : line.cloned ? 'You (cloned voice)' : 'You'}</b>{line.text || '…'}
                     </p>
                   ))}
-                  <div ref={bottom} />
                 </div>
                 {call.state === 'live' && <button className="secondary-button" type="button" onClick={call.switchSound}><Volume2 size={16} />Can&apos;t hear them? Switch sound</button>}
+                {call.state === 'live' && <p className="phone-note">Only for a silent call. If it rings or echoes, tap it again.</p>}
               </section>
               <section className="studio-section call-ideas" aria-label="Suggested replies">
                 <div className="phone-row">
