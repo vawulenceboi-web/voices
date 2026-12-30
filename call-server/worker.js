@@ -3,7 +3,10 @@
 // speech here to be turned into text, and asks for reply suggestions.
 import { DurableObject } from 'cloudflare:workers'
 
-const ROLES = ['host', 'guest']
+const ROLES = ['host', 'guest', 'voice']
+// The recruiter's page has a second line, to the GPU that makes the cloned voice.
+const PARTNER = { host: 'guest', guest: 'host', speaker: 'voice', voice: 'speaker' }
+const MAX_SOUND = 512 * 1024
 const RELAYED = ['hello', 'offer', 'answer', 'candidate', 'bye']
 const MAX_MESSAGE = 64 * 1024
 
@@ -45,7 +48,7 @@ async function makeTokens(secret) {
     const body = `${room}.${role}.${expiry}`
     return `${body}.${toUrl(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(body))))}`
   }
-  return { host: await sign('host'), guest: await sign('guest') }
+  return { host: await sign('host'), guest: await sign('guest'), voice: await sign('voice') }
 }
 
 /** The passcode lives with the site, so the site is asked whether it is right. */
@@ -174,8 +177,10 @@ export default {
     const [protocol, token = ''] = (request.headers.get('Sec-WebSocket-Protocol') || '').split(',').map(part => part.trim())
     const access = protocol === 'call' && await readToken(token, env.CALL_SECRET)
     if (!access) return new Response('Forbidden', { status: 403 })
+    const voice = new URL(request.url).pathname === '/voice'
+    if (voice ? access.role === 'guest' : access.role === 'voice') return new Response('Forbidden', { status: 403 })
     const headers = new Headers(request.headers)
-    headers.set('x-role', access.role)
+    headers.set('x-role', voice && access.role === 'host' ? 'speaker' : access.role)
     return env.ROOMS.get(env.ROOMS.idFromName(access.room)).fetch(new Request(request, { headers }))
   },
 }
@@ -185,7 +190,7 @@ export class Room extends DurableObject {
     const role = request.headers.get('x-role')
     // Reopening the page takes over from the old one.
     for (const old of this.ctx.getWebSockets(role)) old.close(4001, 'Opened somewhere else')
-    const ice = await iceServers(this.env)
+    const ice = role in { host: 1, guest: 1 } ? await iceServers(this.env) : undefined
     const [client, server] = Object.values(new WebSocketPair())
     this.ctx.acceptWebSocket(server, [role])
     server.send(JSON.stringify({ type: 'welcome', ice, peer: this.others(role).length > 0 }))
@@ -194,7 +199,7 @@ export class Room extends DurableObject {
   }
 
   others(role) {
-    return this.ctx.getWebSockets(ROLES.find(other => other !== role)).filter(socket => socket.readyState === WebSocket.OPEN)
+    return this.ctx.getWebSockets(PARTNER[role]).filter(socket => socket.readyState === WebSocket.OPEN)
   }
 
   tell(role, message) {
@@ -202,6 +207,12 @@ export class Room extends DurableObject {
   }
 
   webSocketMessage(socket, message) {
+    const [from] = this.ctx.getTags(socket)
+    if (from === 'speaker' || from === 'voice') {
+      if (message === 'ping') return socket.send('pong')
+      if ((message.length ?? message.byteLength) <= MAX_SOUND) for (const other of this.others(from)) other.send(message)
+      return
+    }
     if (typeof message !== 'string' || message.length > MAX_MESSAGE) return
     if (message === 'ping') return socket.send('pong')
     let signal
@@ -216,6 +227,8 @@ export class Room extends DurableObject {
   }
 
   webSocketClose(socket, code) {
+    // Answered, or the GPU waits ten paid seconds for it.
+    try { socket.close(1000) } catch { /* already closed */ }
     const [role] = this.ctx.getTags(socket)
     if (code !== 4001) this.tell(role, { type: 'peer', here: false })
   }

@@ -294,6 +294,10 @@ live transcript, private reply suggestions, and typed replies in a cloned voice.
   Whisper turns fan noise and silence into "Thank you.". What the clone repeats is
   recognised by Deepgram Nova-3 on Workers AI, and dropped if it is unsure. It uses
   about 473 of the 10,000 free neurons a day per minute of the recruiter's speech.
+- One GPU job lasts the whole call, because RunPod may switch a worker off between
+  jobs. `serverless/session.py` connects to the Worker, which passes sentences and
+  sound between it and `lib/call/engine.ts`. The job ends when the call does, after a
+  minute without the recruiter's page, after 15 quiet minutes, or after 2 hours.
 - A reply that is not ready within 9 seconds is dropped, never spoken late.
 - A call can also start with only prepared lines. A GPU is still looked for, and
   talking works once it is there.

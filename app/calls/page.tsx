@@ -6,7 +6,7 @@ import { AppTabs } from '@/components/app-tabs'
 import { DocumentField } from '@/components/document-field'
 import { PacePicker } from '@/components/pace-picker'
 import { VoicePreview } from '@/components/voice-preview'
-import { PASSCODE_KEY, type SavedVoice, toBase64, VOICES } from '@/lib/clip-client'
+import { PASSCODE_KEY, type SavedVoice, VOICES } from '@/lib/clip-client'
 import { isReady, loadLines, type ReadyLine } from '@/lib/lines'
 import { loadPace } from '@/lib/pace'
 import { toWav } from '@/lib/phone-voice'
@@ -40,9 +40,9 @@ export default function HostCall() {
   const [copied, setCopied] = useState('')
   const [lines, setLines] = useState<ReadyLine[]>([])
   const assistant = useAssistant()
-  const begun = useRef({ token: '', voice: undefined as string | undefined, linesOnly: false })
+  const begun = useRef({ tokens: { host: '', voice: '' }, voice: undefined as Uint8Array<ArrayBuffer> | undefined, linesOnly: false })
   const call = useCall('host', {
-    onMicrophone: microphone => assistant.open(microphone, begun.current.token, brief, passcode || '', begun.current.voice, call.voice, begun.current.linesOnly),
+    onMicrophone: microphone => assistant.open(microphone, begun.current.tokens, brief, passcode || '', begun.current.voice, call.voice, begun.current.linesOnly),
     onRemote: assistant.hear,
     mix: assistant.mix,
     onEnd: assistant.close,
@@ -99,7 +99,7 @@ export default function HostCall() {
       setPasscode('')
     }
     if (!response?.ok) return setNotice(data?.detail || 'Could not start a call. Try again.')
-    begun.current = { token: data.host, voice: chosen && await toBase64(toWav(chosen.audio)), linesOnly }
+    begun.current = { tokens: data, voice: chosen && new Uint8Array(await toWav(chosen.audio).arrayBuffer()), linesOnly }
     setInvite(`${location.origin}/call#${data.guest}`)
     await call.start(data.host)
   }
@@ -162,7 +162,7 @@ export default function HostCall() {
                 <>
                   <VoicePreview key={chosen.id} voice={chosen} wide />
                   <PacePicker pace={pace} onChange={setPace} />
-                  <p className="phone-note">What you say is turned into text and spoken again in this voice, so the candidate hears it a few seconds later. Your real voice is never sent. The GPU is billed from when it is ready until about 3 minutes after the call, so send the link straight away.</p>
+                  <p className="phone-note">What you say is turned into text and spoken again in this voice, so the candidate hears it a few seconds later. Your real voice is never sent. One GPU is held for the whole call and billed from when it starts until you end the call, so send the link straight away.</p>
                   <label className="phone-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />This is my voice, or I have permission to use it on calls</label>
                 </>
               )}
