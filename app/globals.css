@@ -1116,3 +1116,17 @@ a[aria-disabled='true'] {
 .call-brief small { display: block; color: var(--muted-foreground); font-size: 13px; font-weight: 500; }
 .call-brief[open] summary svg:last-child { transform: rotate(180deg); }
 .call-brief > * + * { margin-top: 12px; }
+
+.document-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  border-radius: 12px;
+  background: rgb(var(--purple) / .08);
+  padding: 4px 4px 4px 12px;
+}
+
+.document-name span { overflow: hidden; flex: 1; text-overflow: ellipsis; white-space: nowrap; }
+.document-name button { display: grid; width: 44px; height: 44px; place-items: center; border: 0; background: none; cursor: pointer; }
+.call-field .phone-note, .call-field .phone-error { font-weight: 400; }

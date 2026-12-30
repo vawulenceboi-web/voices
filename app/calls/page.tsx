@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Copy, Lock, Mic, MicOff, Phone, PhoneOff, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react'
 import { AppTabs } from '@/components/app-tabs'
+import { DocumentField } from '@/components/document-field'
 import { PacePicker } from '@/components/pace-picker'
 import { VoicePreview } from '@/components/voice-preview'
 import { PASSCODE_KEY, type SavedVoice, toBase64, VOICES } from '@/lib/clip-client'
@@ -15,9 +16,9 @@ import { STATE_TEXT, useCall } from '@/lib/call/use-call'
 
 const BRIEF_KEY = 'call-brief'
 const EMPTY: Brief = { job: '', resume: '' }
-const FIELDS: { key: keyof Brief; label: string; hint: string }[] = [
-  { key: 'job', label: 'Job details', hint: 'Paste the job post. Add pay, location, visas, notice period and interview steps.' },
-  { key: 'resume', label: 'Candidate résumé', hint: 'Paste it here. It is not saved on this device.' },
+const FIELDS: { key: keyof Brief; label: string; hint: string; note?: string }[] = [
+  { key: 'job', label: 'Job details', hint: 'Or paste the job post. Add pay, location, visas, notice period and interview steps.' },
+  { key: 'resume', label: 'Candidate résumé', hint: 'Or paste the text', note: 'The file stays on this device and is not saved. Its text goes to the AI for suggestions during the call.' },
 ]
 const CLONE_TEXT = { off: '', waiting: 'Cloned voice: starts when the candidate joins', warming: 'Cloned voice: getting ready…', ready: 'Cloned voice: ready', failed: 'Cloned voice: not available, use your microphone' }
 
@@ -149,11 +150,7 @@ export default function HostCall() {
             <details className="studio-section call-brief">
               <summary><Sparkles size={18} /><span>Help the suggested replies<small>{brief.job.trim() || brief.resume.trim() ? 'Details added' : 'Optional'}</small></span><ChevronDown size={18} /></summary>
               <p className="phone-note">The AI answers the candidate&apos;s questions only from what you put here. Without it, it will suggest saying you will check.</p>
-              {FIELDS.map(({ key, label, hint }) => (
-                <label key={key} className="call-field">{label}
-                  <textarea className="text-editor" rows={5} maxLength={15000} placeholder={hint} value={brief[key]} onChange={event => edit(key, event.target.value)} />
-                </label>
-              ))}
+              {FIELDS.map(({ key, ...field }) => <DocumentField key={key} {...field} value={brief[key]} onChange={value => edit(key, value)} />)}
             </details>
           </>
         )}

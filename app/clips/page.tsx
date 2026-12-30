@@ -12,6 +12,7 @@ import { clearState, loadState, saveState } from '@/lib/phone-store'
 
 const MAX_TEXT = 3000
 const JOB_KEY = 'clips-job'
+const SLOW_MS = 25_000
 
 export default function Clips() {
   const [loaded, setLoaded] = useState(false)
@@ -26,6 +27,8 @@ export default function Clips() {
   const [clip, setClip] = useState<Float32Array | null>(null)
   const [pace, setPace] = useState(1)
   const fileInput = useRef<HTMLInputElement>(null)
+  const [waiting, setWaiting] = useState(false)
+  const cancelled = useRef(false)
   const booted = useRef(false)
 
   useEffect(() => {
@@ -79,11 +82,24 @@ export default function Clips() {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setBusy('')
+      setWaiting(false)
     }
   }
 
+  const cancel = () => {
+    const job = localStorage.getItem(JOB_KEY)
+    cancelled.current = true
+    localStorage.removeItem(JOB_KEY)
+    setBusy('Cancelling…')
+    if (job) void fetch(`/api/clips/${job}`, { method: 'DELETE', headers: { 'x-passcode': passcode } }).catch(() => undefined)
+  }
+
   async function collect(id: string, code: string) {
+    const began = Date.now()
+    cancelled.current = false
+    setWaiting(true)
     for (let failures = 0; ;) {
+      if (cancelled.current) return
       let data
       try {
         data = await call(`/api/clips/${id}`, code)
@@ -105,7 +121,8 @@ export default function Clips() {
         localStorage.removeItem(JOB_KEY)
         throw new Error(data.detail)
       }
-      setBusy(data.state === 'speaking' ? 'Speaking…' : 'Starting the voice engine…')
+      if (cancelled.current) return
+      setBusy(data.state === 'speaking' ? 'Speaking…' : Date.now() - began < SLOW_MS ? 'Starting the voice engine…' : 'Waiting for a free GPU…')
       await wait(1500)
     }
   }
@@ -202,6 +219,8 @@ export default function Clips() {
               <button className="primary-button purple" type="button" disabled={!current || !text.trim() || Boolean(busy)} onClick={speak}>
                 {busy ? <Loader2 className="spin" size={16} /> : <Volume2 size={16} />}{busy || 'Speak'}
               </button>
+              {waiting && <button className="secondary-button" type="button" onClick={cancel}>Cancel</button>}
+              {busy.startsWith('Waiting') && <p className="phone-note">RunPod has no free GPU right now. Waiting costs nothing. You can close this page and come back; your clip will be here.</p>}
               <PacePicker pace={pace} onChange={setPace} />
               {result && <><audio controls src={result.url} /><button className="secondary-button" type="button" onClick={share}><Download size={15} />Save or share</button></>}
             </section>

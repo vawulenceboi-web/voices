@@ -21,3 +21,13 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const plain = typeof reason === 'string' && reason.length < 120 && !reason.includes('{') ? reason : 'The clip could not be made. Try again.'
   return Response.json({ state: 'failed', detail: data.status === 'TIMED_OUT' ? 'That took too long, so it was stopped. Try shorter text.' : plain })
 }
+
+/** Takes a clip out of the queue, so a GPU is not paid for later. */
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
+  const refusal = denied(request)
+  if (refusal) return refusal
+  const { id } = await context.params
+  if (!/^[A-Za-z0-9-]{1,80}$/.test(id)) return Response.json({ detail: 'Unknown clip.' }, { status: 400 })
+  const { error } = await runpod(`cancel/${id}`, {})
+  return error ?? Response.json({ state: 'cancelled' })
+}
