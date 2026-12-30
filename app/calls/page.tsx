@@ -15,12 +15,13 @@ import { useAssistant } from '@/lib/call/use-assistant'
 import { STATE_TEXT, useCall } from '@/lib/call/use-call'
 
 const BRIEF_KEY = 'call-brief'
+const VOICE_KEY = 'call-voice'
 const EMPTY: Brief = { job: '', resume: '' }
 const FIELDS: { key: keyof Brief; label: string; hint: string; note?: string }[] = [
   { key: 'job', label: 'Job details', hint: 'Or paste the job post. Add pay, location, visas, notice period and interview steps.' },
   { key: 'resume', label: 'Candidate résumé', hint: 'Or paste the text', note: 'The file stays on this device and is not saved. Its text goes to the AI for suggestions during the call.' },
 ]
-const CLONE_TEXT = { off: '', waiting: 'Cloned voice: starts when the candidate joins', warming: 'Cloned voice: getting ready…', ready: 'Cloned voice: ready', failed: 'Cloned voice: not available, use your microphone' }
+const CLONE_TEXT = { off: '', waiting: 'Cloned voice: starts when the candidate joins', warming: 'Cloned voice: getting ready. Use your microphone until then.', ready: 'Cloned voice: ready', failed: 'Cloned voice: not available, use your microphone' }
 
 /** The recruiter's private dashboard. Nothing here is spoken unless they choose it. */
 export default function HostCall() {
@@ -58,7 +59,13 @@ export default function HostCall() {
       const { job, pay, policies } = JSON.parse(localStorage.getItem(BRIEF_KEY) || '{}')
       setBrief({ ...EMPTY, job: [job, pay && `Pay: ${pay}`, policies].filter(Boolean).join('\n') })
     } catch { /* start empty */ }
-    void loadState<SavedVoice[]>(VOICES).then(saved => setVoices(saved || [])).catch(() => undefined)
+    void loadState<SavedVoice[]>(VOICES).then(saved => {
+      const list = saved || []
+      setVoices(list)
+      // The last choice comes back, but permission is asked for every time.
+      const last = localStorage.getItem(VOICE_KEY) || ''
+      if (list.some(voice => voice.id === last)) setVoiceId(last)
+    }).catch(() => undefined)
   }, [])
   useEffect(() => { bottom.current?.scrollIntoView({ block: 'nearest' }) }, [assistant.lines])
 
@@ -131,7 +138,7 @@ export default function HostCall() {
             <section className="studio-section">
               <h2>Your voice</h2>
               <label className="call-field">Cloned voice
-                <select value={voiceId} onChange={event => { setVoiceId(event.target.value); setAllowed(false) }}>
+                <select value={voiceId} onChange={event => { setVoiceId(event.target.value); setAllowed(false); localStorage.setItem(VOICE_KEY, event.target.value) }}>
                   <option value="">Microphone only</option>
                   {voices.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)}
                 </select>
@@ -141,7 +148,7 @@ export default function HostCall() {
                 <>
                   <VoicePreview key={chosen.id} voice={chosen} wide />
                   <PacePicker pace={pace} onChange={setPace} />
-                  <p className="phone-note">You talk with your microphone as usual, and can have typed replies spoken in this voice. The GPU is billed from when the candidate joins until about 3 minutes after the call.</p>
+                  <p className="phone-note">When you talk, the candidate hears your real voice. This cloned voice is only used for replies you tap or type. The GPU is billed from when the candidate joins until about 3 minutes after the call.</p>
                   <label className="phone-check"><input type="checkbox" checked={allowed} onChange={event => setAllowed(event.target.checked)} />This is my voice, or I have permission to use it on calls</label>
                 </>
               )}

@@ -3,13 +3,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isApple } from './device'
 import { Ears } from './ears'
-import { Outgoing, type VoiceState } from './outgoing'
+import { Outgoing, SpeechError, type VoiceState } from './outgoing'
 import { suggest, type Brief, type Turn } from './service'
 
 export type Line = Turn & { id: string; live?: boolean; cloned?: boolean }
 export type CloneState = 'off' | 'waiting' | 'warming' | 'ready' | 'failed'
 
 const KEEP_WARM_MS = 150_000
+const RETRIES = 3
+const RETRY_MS = 3000
 // A forgotten call must not keep the GPU on.
 const QUIET_MS = 10 * 60_000
 // A quick "mm-hm" should not cut a reply off; real talking should.
@@ -140,9 +142,25 @@ export function useAssistant() {
     const now = live.current = { context, token, brief, outgoing, make, closing, lastSpeech: Date.now() } as NonNullable<typeof live.current>
     now.mine = listen('recruiter', new MediaStream([microphone]))
     if (voice) {
+      let checking = false
+      const check = async () => {
+        // One failed check is often only a dropped connection.
+        for (let failures = 0; !closing.signal.aborted; ) {
+          try {
+            await make('Ready.', closing.signal)
+            return setClone('ready')
+          } catch {
+            if (closing.signal.aborted) return
+            if (++failures > RETRIES) return setClone('failed')
+            if (failures > 1) setClone('warming')
+            await wait(RETRY_MS, closing.signal).catch(() => undefined)
+          }
+        }
+      }
       now.warm = () => {
-        if (!now.connected || Date.now() - now.lastSpeech > QUIET_MS) return
-        make('Ready.', closing.signal).then(() => setClone('ready')).catch(() => { if (!closing.signal.aborted) setClone('failed') })
+        if (checking || !now.connected || Date.now() - now.lastSpeech > QUIET_MS) return
+        checking = true
+        void check().finally(() => { checking = false })
       }
       now.warming = setInterval(now.warm, KEEP_WARM_MS)
       setClone('waiting')
@@ -188,7 +206,8 @@ export function useAssistant() {
       // Keep only what was really said, so the next suggestions make sense.
       update(all => all.flatMap(line => line.id !== id ? [line] : heard ? [{ ...line, text: heard, live: false }] : []))
     } catch (error) {
-      update(all => all.filter(line => line.id !== id))
+      const heard = error instanceof SpeechError ? error.heard : ''
+      update(all => all.flatMap(line => line.id !== id ? [line] : heard ? [{ ...line, text: heard, live: false }] : []))
       setProblem(error instanceof Error ? error.message : String(error))
     } finally {
       if (!now.outgoing.speaking) now.mine?.setPaused(false)

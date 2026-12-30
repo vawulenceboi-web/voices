@@ -2,7 +2,22 @@ import { changePace, loadPace } from '@/lib/pace'
 import { pieces } from './pieces'
 
 export type VoiceState = 'idle' | 'preparing' | 'speaking'
+// The microphone comes back after this, rather than leaving the candidate in silence.
+const FIRST_PIECE_MS = 20_000
+const NEXT_PIECE_MS = 8_000
 type Make = (text: string, signal: AbortSignal) => Promise<ArrayBuffer>
+
+/** The clone stopped part way; `heard` is what the candidate got. */
+export class SpeechError extends Error {
+  constructor(message: string, readonly heard: string) { super(message) }
+}
+
+const inTime = <T,>(work: Promise<T>, ms: number) => {
+  let timer: ReturnType<typeof setTimeout>
+  return Promise.race([work, new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('The cloned voice is taking too long. Use your microphone.')), ms)
+  })]).finally(() => clearTimeout(timer))
+}
 
 /**
  * Everything the candidate hears: the microphone, or typed text in the cloned
@@ -50,7 +65,9 @@ export class Outgoing {
     const ends: Promise<void>[] = []
     try {
       for (let index = 0; index < parts.length; index++) {
-        const audio = await waiting[index]
+        // Later pieces are made while the one before is still playing.
+        const playing = Math.max(0, next - this.context.currentTime) * 1000
+        const audio = await inTime(waiting[index], index ? playing + NEXT_PIECE_MS : FIRST_PIECE_MS)
         if (signal.aborted) break
         if (index + 2 < parts.length) waiting.push(request(index + 2))
         const source = this.context.createBufferSource()
@@ -75,7 +92,15 @@ export class Outgoing {
       }
       await Promise.all(ends)
     } catch (error) {
-      if (!signal.aborted) throw error
+      if (!signal.aborted) {
+        // Let the words already playing finish.
+        await Promise.all(ends)
+        if (!signal.aborted) {
+          const message = error instanceof Error ? error.message : String(error)
+          run.cancel.abort()
+          throw new SpeechError(message, heard.join(' '))
+        }
+      }
     } finally {
       if (this.current === run) this.finish(run)
     }
