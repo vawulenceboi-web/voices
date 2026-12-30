@@ -13,12 +13,20 @@ const PARTIAL_FRAMES = 1200 / FRAME_MS
 const FLOOR_FRAMES = 2400 / FRAME_MS
 const MAX_FRAMES = 25_000 / FRAME_MS
 const MIN_VOICED = 200 / FRAME_MS
+// How sure the voice finder must be, to start and to carry on.
+const VOICE_START = 0.6
+const VOICE_STAY = 0.3
+// Someone further from the microphone than its owner is quieter than this share of them.
+const FAR = 0.3
+// After this many quiet turns in a row the owner has probably moved away.
+const FAR_TURNS = 3
 
 export type SegmentEvents = {
   onStart: () => void
   /** Everything said so far in this turn. "paused" means a likely end of turn. */
   onPartial: (audio: Float32Array, paused: boolean) => void
-  onEnd: (audio: Float32Array | null) => void
+  /** Null if it was not worth hearing. `heard` means nothing was said since the last "paused". */
+  onEnd: (audio: Float32Array | null, heard: boolean) => void
 }
 
 export class Segmenter {
@@ -30,17 +38,21 @@ export class Segmenter {
   private voiced = 0
   private sincePartial = 0
   private levels: number[] = []
+  private loudness: number[] = []
+  private owner = 0
+  private far = 0
   speaking = false
 
   /** `quick` ends turns sooner, for words that are about to be spoken again. */
-  constructor(private events: SegmentEvents, public quick = false) {}
+  constructor(private events: SegmentEvents, public quick = false, private nearOnly = false) {}
 
-  push(frame: Float32Array) {
+  /** `voice` is how likely the frame holds a voice, if known. */
+  push(frame: Float32Array, voice = 1) {
     let sum = 0
     for (const sample of frame) sum += sample * sample
     const level = Math.sqrt(sum / frame.length)
     // Once talking, softer sounds still count, so word endings are kept.
-    const talking = level > Math.max(0.006, this.floor * (this.speaking ? 2.5 : 4))
+    const talking = level > Math.max(0.006, this.floor * (this.speaking ? 2.5 : 4)) && voice > (this.speaking ? VOICE_STAY : VOICE_START)
     if (!talking) this.floor += (level - this.floor) * 0.05
     // Speech always has gaps. If even the quietest moment of the last few seconds
     // is loud, that is the room, not a voice.
@@ -59,6 +71,7 @@ export class Segmenter {
       this.frames = this.recent
       this.recent = []
       this.voiced = START_FRAMES
+      this.loudness = [level]
       this.quiet = this.sincePartial = 0
       this.events.onStart()
       return
@@ -67,7 +80,7 @@ export class Segmenter {
     this.frames.push(frame)
     this.sincePartial++
     this.quiet = talking ? 0 : this.quiet + 1
-    if (talking) this.voiced++
+    if (talking) { this.voiced++; this.loudness.push(level) }
     if (this.frames.length >= MAX_FRAMES) return this.finish()
     const end = !this.quick ? END_FRAMES : this.frames.length > QUICK_LONG_FRAMES ? QUICK_LONG_END_FRAMES : QUICK_END_FRAMES
     if (this.quiet >= end) return this.finish()
@@ -79,16 +92,27 @@ export class Segmenter {
 
   private partial(paused: boolean) {
     this.sincePartial = 0
-    if (this.voiced >= MIN_VOICED) this.events.onPartial(this.audio(), paused)
+    if (this.voiced >= MIN_VOICED && (!this.quick || paused)) this.events.onPartial(this.audio(), paused)
   }
 
   private finish() {
     // A cough or a click is a start with too little voice in it.
-    const audio = this.voiced >= MIN_VOICED ? this.audio() : null
+    const audio = this.voiced >= MIN_VOICED && this.isNear() ? this.audio() : null
+    const heard = this.quiet >= PAUSE_FRAMES
     this.speaking = false
     this.frames = []
     this.loud = 0
-    this.events.onEnd(audio)
+    this.events.onEnd(audio, heard)
+  }
+
+  /** Whether this turn came from the microphone's owner, not someone across the room. */
+  private isNear() {
+    if (!this.nearOnly) return true
+    const level = this.loudness.sort((a, b) => a - b)[Math.floor(this.loudness.length * 0.8)]
+    if (level < this.owner * FAR && ++this.far < FAR_TURNS) return false
+    this.owner = this.far >= FAR_TURNS || !this.owner ? level : this.owner * 0.7 + level * 0.3
+    this.far = 0
+    return true
   }
 
   private audio() {

@@ -16,7 +16,8 @@ export type Voice = {
 export type Prepared = { parts: string[]; made: Promise<AudioBuffer>[]; cancel: AbortController }
 
 // The recruiter is told after this, rather than leaving the candidate in silence.
-const FIRST_PIECE_MS = 20_000
+// Words that arrive much later than they were said only confuse the other person.
+const FIRST_PIECE_MS = 9_000
 const NEXT_PIECE_MS = 8_000
 
 /** The clone stopped part way; `heard` is what the candidate got. */
@@ -75,8 +76,9 @@ export class Outgoing {
   private request({ parts, made, cancel }: Prepared) {
     const pace = loadPace()
     const audio = this.make(parts[made.length], cancel.signal).then(data => this.context.decodeAudioData(data)).then(sound => this.atPace(sound, pace))
-    audio.catch(() => undefined)
-    made.push(audio)
+    const timely = made.length ? audio : inTime(audio, FIRST_PIECE_MS)
+    timely.catch(() => undefined)
+    made.push(timely)
   }
 
   /** Resolves with the text the candidate actually heard. */
@@ -96,7 +98,7 @@ export class Outgoing {
       for (let index = 0; index < parts.length; index++) {
         // Later pieces are made while the one before is still playing.
         const playing = Math.max(0, next - this.context.currentTime) * 1000
-        const audio = await inTime(made[index], index ? playing + NEXT_PIECE_MS : FIRST_PIECE_MS)
+        const audio = await (index ? inTime(made[index], playing + NEXT_PIECE_MS) : made[index])
         if (signal.aborted) break
         if (index + 2 < parts.length) this.request(prepared)
         if (index === 0) this.voice.hold(true)

@@ -15,6 +15,7 @@ import { startCall, type Brief } from '@/lib/call/service'
 import { useAssistant } from '@/lib/call/use-assistant'
 import { STATE_TEXT, useCall } from '@/lib/call/use-call'
 
+const CHECK_KEY = 'call-check-words'
 const BRIEF_KEY = 'call-brief'
 const VOICE_KEY = 'call-voice'
 const EMPTY: Brief = { job: '', resume: '' }
@@ -53,9 +54,12 @@ export default function HostCall() {
   useEffect(() => connected(call.state === 'live'), [connected, call.state])
   const canSpeak = call.state === 'live' && assistant.clone === 'ready'
   const scroller = useRef<HTMLDivElement>(null)
+  const [checking, setChecking] = useState(false)
 
+  useEffect(() => { assistant.check.current = checking ? text => setReply(old => old.trim() ? `${old.trim()} ${text}` : text) : null }, [assistant.check, checking])
   useEffect(() => {
     setPace(loadPace())
+    setChecking(localStorage.getItem(CHECK_KEY) === '1')
     setPasscode(localStorage.getItem(PASSCODE_KEY) || '')
     try {
       // Pay and policies used to have boxes of their own.
@@ -189,7 +193,7 @@ export default function HostCall() {
                 <button className="secondary-button" type="button" onClick={() => void copy('invite', invite)}><Copy size={16} />{copied === 'invite' ? 'Copied' : 'Copy invite link'}</button>
               </section>
             )}
-            {assistant.clone !== 'off' && <p className="phone-note call-talk" aria-live="polite">{assistant.clone === 'ready' ? 'Say one or two sentences, then pause. They hear only your cloned voice, a few seconds later.' : lines.length ? 'Only your prepared lines can be heard until a GPU is ready.' : 'Your cloned voice is coming back. They see “One moment” until then.'}</p>}
+            {assistant.clone !== 'off' && <p className={assistant.clone === 'ready' ? 'phone-note' : 'call-alert'} aria-live="polite">{assistant.clone === 'ready' ? (checking ? 'Say your reply, check the words below, then tap Say in cloned voice.' : 'Say one or two sentences, then pause. They hear only your cloned voice, a few seconds later.') : lines.length ? 'They cannot hear you talk yet. Only your prepared lines can be heard until a GPU is ready.' : 'They cannot hear you right now. The GPU switched off and is starting again, so wait before you talk. They see “One moment”.'}</p>}
             <div className="call-grid">
               <section className="studio-section call-transcript" aria-label="Transcript">
                 <h2>Transcript</h2>
@@ -231,6 +235,7 @@ export default function HostCall() {
                 {assistant.clone !== 'off' && (speaking
                   ? <button className="danger-button" type="button" onClick={assistant.hush}><Square size={15} />{assistant.voiceState === 'preparing' ? 'Cancel' : 'Stop talking'}</button>
                   : <button className="primary-button purple" type="button" disabled={!canSpeak || !reply.trim()} onClick={() => say(reply)}><Volume2 size={16} />Say in cloned voice</button>)}
+                {assistant.clone !== 'off' && <label className="phone-check"><input type="checkbox" checked={checking} onChange={event => { setChecking(event.target.checked); localStorage.setItem(CHECK_KEY, event.target.checked ? '1' : '') }} />Let me check my words before they are spoken</label>}
                 {assistant.clone !== 'off' && <PacePicker pace={pace} onChange={setPace} />}
                 <p className="phone-note" aria-live="polite">{CLONE_TEXT[assistant.clone]}</p>
               </section>

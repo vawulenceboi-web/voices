@@ -87,6 +87,9 @@ export class Call {
     await this.peer?.getSenders()[0]?.replaceTrack(track)
   }
 
+  /** Whether the other person may be in the same room. */
+  get near() { return sameNetwork(this.peer?.localDescription?.sdp, this.peer?.remoteDescription?.sdp) }
+
   /** Sends a piece of the cloned voice. */
   async playThere(samples: Float32Array, rate: number) {
     const channel = this.channel

@@ -34,6 +34,7 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
   const heardNow = useRef(heard)
   heardNow.current = heard
   const mutedNow = useRef(false)
+  const deaf = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   /** A locked screen pauses the page and drops the call. */
   const stayAwake = useCallback(async () => {
@@ -45,6 +46,8 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
   }, [])
 
   const stop = useCallback(() => {
+    clearTimeout(deaf.current)
+    deaf.current = undefined
     void awake.current?.release()
     awake.current = null
     microphone.current?.stop()
@@ -88,8 +91,22 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     call.current = new Call(role, token, held.current ? null : microphone.current, {
       onClip: (samples, rate) => {
         const player = clips.current
-        if (!samples) return player?.stop()
+        const listen = () => {
+          deaf.current = undefined
+          if (microphone.current && !mutedNow.current) microphone.current.enabled = true
+        }
+        if (!samples) {
+          player?.stop()
+          if (deaf.current) { clearTimeout(deaf.current); listen() }
+          return
+        }
         player?.play(samples, rate)
+        // In one room, this microphone would send the clone straight back.
+        if (player && microphone.current && call.current?.near) {
+          microphone.current.enabled = false
+          clearTimeout(deaf.current)
+          deaf.current = setTimeout(listen, player.left * 1000 + 300)
+        }
         setTimeout(() => {
           if (!player || player !== clips.current) return
           if (player.state !== 'running') setError('Tap the page once to hear the call.')
@@ -97,7 +114,7 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
         }, 1000)
       },
       onReady: on => {
-        if (on && microphone.current && !mutedNow.current) microphone.current.enabled = true
+        if (on && microphone.current && !mutedNow.current && !deaf.current) microphone.current.enabled = true
         setHeard(old => on ? 'yes' : old === 'not yet' ? old : 'paused')
       },
       onState: next => { setState(next); if (next === 'ended') stop() },
@@ -118,7 +135,7 @@ export function useCall(role: 'host' | 'guest', hooks: Hooks = {}) {
     if (!microphone.current) return
     mutedNow.current = !mutedNow.current
     setMuted(mutedNow.current)
-    microphone.current.enabled = !mutedNow.current && (role === 'host' || heardNow.current !== 'not yet')
+    microphone.current.enabled = !mutedNow.current && !deaf.current && (role === 'host' || heardNow.current !== 'not yet')
   }, [role])
 
   /** How the cloned voice reaches the other side. */

@@ -15,6 +15,9 @@ export class ClipPlayer {
   count = 0
   get state() { return this.context.state }
 
+  /** Seconds of sound still to play. */
+  get left() { return Math.max(0, this.next - this.context.currentTime) }
+
   private wake = () => { if (this.context.state !== 'running' && this.context.state !== 'closed') void this.context.resume().catch(() => undefined) }
 
   play(samples: Int16Array, rate: number) {

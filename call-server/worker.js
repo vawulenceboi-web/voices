@@ -10,6 +10,8 @@ const MAX_MESSAGE = 64 * 1024
 const MAX_AUDIO = 1_000_000
 const MAX_SUGGEST = 80_000
 const SPEECH_MODEL = '@cf/openai/whisper-large-v3-turbo'
+// Costs more, but adds no words of its own to noise and silence. For words that are spoken again.
+const EXACT_MODEL = '@cf/deepgram/nova-3'
 // Smaller models were faster but made up benefits that were not in the brief.
 const REPLY_MODEL = '@cf/openai/gpt-oss-120b'
 
@@ -84,6 +86,16 @@ async function iceServers(env) {
   return response?.ok ? (await response.json()).iceServers : servers
 }
 
+async function transcribeExactly(env, audio) {
+  const options = { language: 'en', smart_format: true }
+  const result = env.AI
+    ? await env.AI.run(EXACT_MODEL, { audio: { body: new Response(audio).body, contentType: 'audio/wav' }, ...options })
+    : (await (await fetch(`${env.AI_URL}/${EXACT_MODEL}?language=en&smart_format=true`, { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: audio })).json()).result
+  const best = result?.results?.channels?.[0]?.alternatives?.[0]
+  if (!best) throw new Error('No transcript')
+  return { text: (best.transcript || '').trim(), confidence: best.confidence ?? 0 }
+}
+
 /** Runs a Cloudflare model. AI_URL points at a stand-in when testing locally. */
 async function runModel(env, model, input) {
   if (env.AI) return env.AI.run(model, input)
@@ -102,6 +114,7 @@ const toBase64 = buffer => {
 async function transcribe(request, env) {
   const audio = await request.arrayBuffer()
   if (audio.byteLength < 1000 || audio.byteLength > MAX_AUDIO) return Response.json({ detail: 'That sound is too short or too long.' }, { status: 413 })
+  if (new URL(request.url).searchParams.has('exact')) return Response.json(await transcribeExactly(env, audio))
   const result = await runModel(env, SPEECH_MODEL, { audio: toBase64(audio), language: 'en', condition_on_previous_text: false })
   return Response.json({ text: (result.text || '').trim() })
 }

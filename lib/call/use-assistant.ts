@@ -35,6 +35,8 @@ export function useAssistant() {
   const [clone, setClone] = useState<CloneState>('off')
   const [problem, setProblem] = useState('')
   const transcript = useRef<Line[]>([])
+  /** If set, gets the recruiter's words instead of speaking them. */
+  const check = useRef<((text: string) => void) | null>(null)
   const live = useRef<{
     context: AudioContext
     token: string
@@ -164,8 +166,14 @@ export function useAssistant() {
         update(all => all.flatMap(line => line.id !== target ? [line] : state === 'done' && !text ? [] : [{ ...line, text: text || line.text, live: state !== 'done' }]))
         if (who === 'candidate' && text && state !== 'talking') void ask()
         if (who !== 'recruiter' || !now.cloned || state !== 'done' || !text || !target) return
+        // Nobody is there to hear it, so it must not cost anything.
+        if (!now.connected) return update(all => all.filter(line => line.id !== target))
         if (now.ready) {
           setProblem('')
+          if (check.current) {
+            update(all => all.filter(line => line.id !== target))
+            return check.current(text)
+          }
           update(all => all.map(line => line.id === target ? { ...line, cloned: true, live: true } : line))
           void speak(target, text)
         } else {
@@ -174,7 +182,8 @@ export function useAssistant() {
         }
       },
       onError: setProblem,
-    })
+      onUnsure: () => setProblem('That was not clear enough, so the candidate did not hear it. Please say it again.'),
+    }, who === 'recruiter' && now.cloned)
   }, [ask, hush, speak, update])
 
   /** Builds the outgoing sound. Must run inside the tap that starts the call. */
@@ -194,23 +203,27 @@ export function useAssistant() {
       document.removeEventListener('click', wake)
     })
     const headers = { 'x-passcode': passcode, 'Content-Type': 'application/json' }
-    const make = async (text: string, signal: AbortSignal) => {
-      const ask = async (path: string, init: RequestInit) => {
+    const make = async (text: string, signal: AbortSignal, waking = false) => {
+      const ask = async (path: string, init: RequestInit, signal?: AbortSignal) => {
         const response = await fetch(path, { ...init, headers, signal })
         const data = await response.json().catch(() => ({}))
         if (!response.ok) throw new Error(data.detail || 'The cloned voice failed.')
         return data
       }
-      let data = await ask('/api/calls/speak', { method: 'POST', body: JSON.stringify({ text, voice }) })
+      const drop = (id?: string) => { if (id) void fetch(`/api/calls/speak?id=${id}`, { method: 'DELETE', headers }).catch(() => undefined) }
+      // Cut off here, the job would have no known id and could not be cancelled.
+      const asked = ask('/api/calls/speak', { method: 'POST', body: JSON.stringify({ text, voice, waking }) })
+      let data = await Promise.race([asked, wait(60_000, signal).then(() => { throw new Error('The cloned voice did not answer.') })])
+        .catch(error => { void asked.then(late => drop(late.id)).catch(() => undefined); throw error })
       const { id } = data
       try {
         while (data.state !== 'done') {
           await wait(700, signal)
-          data = await ask(`/api/clips/${id}?live=1`, {})
+          data = await ask(`/api/clips/${id}?live=1`, {}, signal)
           if (data.state === 'failed') throw new Error(data.detail)
         }
       } catch (error) {
-        if (id && signal.aborted) void fetch(`/api/calls/speak?id=${id}`, { method: 'DELETE', headers }).catch(() => undefined)
+        if (signal.aborted) drop(id)
         throw error
       }
       if (live.current?.closing === closing) live.current.lastMade = Date.now()
@@ -223,15 +236,14 @@ export function useAssistant() {
     setProblem('')
     const now = live.current = { context, token, brief, outgoing, make, closing, lastSpeech: Date.now(), cloned: Boolean(voice), voice: line, lastMade: 0, linesOnly: Boolean(voice) && linesOnly, waiting: new Set(), queued: new Set(), turn: Promise.resolve(), played: [] } as NonNullable<typeof live.current>
     now.mine = listen('recruiter', new MediaStream([microphone]))
-    now.mine.quick = now.cloned
     outgoing.hold(now.cloned)
     if (!voice) return setClone('off')
     let reason = ''
-    const check = async () => {
+    const findGpu = async () => {
       // One failed check is often only a dropped connection.
       for (let failures = 0; !closing.signal.aborted; ) {
         try {
-          await make('Ready.', closing.signal)
+          await make('Ready.', closing.signal, true)
           return setReady(true)
         } catch (error) {
           if (closing.signal.aborted) return
@@ -242,7 +254,7 @@ export function useAssistant() {
       }
     }
     let checking: Promise<void> | undefined
-    now.warm = () => checking ??= check().finally(() => { checking = undefined })
+    now.warm = () => checking ??= findGpu().finally(() => { checking = undefined })
     now.warming = setInterval(() => { if (Date.now() - now.lastSpeech < QUIET_MS) void now.warm?.() }, KEEP_WARM_MS)
     setReady(false)
     // Nobody is on the line yet, so there is nothing to write down.
@@ -325,5 +337,5 @@ export function useAssistant() {
 
   useEffect(() => close, [close])
 
-  return { lines, ideas, thinking, voiceState, clone, problem, open, begin, hear, mix, connected, say, hush, ask, close }
+  return { check, lines, ideas, thinking, voiceState, clone, problem, open, begin, hear, mix, connected, say, hush, ask, close }
 }

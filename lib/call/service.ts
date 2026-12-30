@@ -30,6 +30,11 @@ export async function transcribe(token: string, audio: Float32Array, signal?: Ab
   return (await (await post('/transcribe', token, wav16(audio), signal)).json()).text
 }
 
+/** With a model that stays silent when nobody spoke, and says how sure it is. */
+export async function transcribeSurely(token: string, audio: Float32Array): Promise<{ text: string; confidence: number }> {
+  return (await post('/transcribe?exact', token, wav16(audio), AbortSignal.timeout(8000))).json()
+}
+
 /** Hands over the suggestions each time they grow, so they appear as they are written. */
 export async function suggest(token: string, brief: Brief, turns: Turn[], onText: (lines: string[]) => void, signal: AbortSignal) {
   const response = await post('/suggest', token, JSON.stringify({ brief, turns }), signal)

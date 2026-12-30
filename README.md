@@ -290,6 +290,11 @@ live transcript, private reply suggestions, and typed replies in a cloned voice.
   is played). It holds no addresses or speech.
 - With a cloned voice, the link appears only once a GPU is ready, so the recruiter
   does the waiting. The microphone is never sent: it becomes text, then the clone.
+- `lib/call/voice-finder.ts` (RNNoise) decides whether a sound is a voice, because
+  Whisper turns fan noise and silence into "Thank you.". What the clone repeats is
+  recognised by Deepgram Nova-3 on Workers AI, and dropped if it is unsure. It uses
+  about 473 of the 10,000 free neurons a day per minute of the recruiter's speech.
+- A reply that is not ready within 9 seconds is dropped, never spoken late.
 - A call can also start with only prepared lines. A GPU is still looked for, and
   talking works once it is there.
 - Typed replies are split into pieces so the first can play while the rest are made
