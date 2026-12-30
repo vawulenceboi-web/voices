@@ -20,6 +20,8 @@ MAX_REFERENCE_SECONDS = 30
 # The model stops at about 40 seconds of speech, so long text is spoken in pieces.
 MAX_PIECE = 280
 PAUSE_SECONDS = 0.2
+# Below the default of 0.5, which rushed: this speaks about 12% slower.
+CFG_WEIGHT = 0.3
 # The web app's host rejects responses over 4.5 MB, and base64 adds a third.
 MAX_FLAC_BYTES = 3 * 1024 * 1024
 
@@ -99,7 +101,7 @@ def handler(job):
     for piece in split_text(text):
         if chunks:
             chunks.append(torch.zeros(1, int(model.sr * PAUSE_SECONDS)))
-        chunks.append(model.generate(piece).cpu())
+        chunks.append(model.generate(piece, cfg_weight=CFG_WEIGHT).cpu())
     audio = torch.cat(chunks, dim=1).squeeze(0).numpy()
     body, content_type = encode(audio, model.sr)
     return {
